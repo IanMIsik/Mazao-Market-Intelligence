@@ -40,7 +40,8 @@ _window_dates = bess_cache.window_dates
 
 
 @router.get("/bess", response_class=HTMLResponse)
-def bess_page(request: Request, window: int = 7, auction_day: str = "today", db: sqlite3.Connection = Depends(get_db)):
+def bess_page(request: Request, window: int = 7, auction_day: str = "today", service: str = "",
+              db: sqlite3.Connection = Depends(get_db)):
     started = time.perf_counter()
     # Cheap freshness check before any of the real queries below -- see
     # http_cache.py. The ETag has to cover window/auction_day too, not
@@ -48,14 +49,14 @@ def bess_page(request: Request, window: int = 7, auction_day: str = "today", db:
     # own regardless of whether any new data has landed.
     last_updated = latest_fetch_ts(db) or ""
     freshness_ms = (time.perf_counter() - started) * 1000
-    etag = http_cache.etag_for(last_updated, window, auction_day)
+    etag = http_cache.etag_for(last_updated, window, auction_day, service)
     cached = http_cache.not_modified(request, etag)
     if cached is not None:
         return cached
 
     # The expensive part (EAC/BM aggregates + charts) is shared between visitors and rebuilt only when new data
     # lands -- see bess_cache.py. Only the per-request bits (request, nav state) are added here.
-    data, from_cache = bess_cache.get_page_data(db, last_updated, window, auction_day)
+    data, from_cache = bess_cache.get_page_data(db, last_updated, window, auction_day, service)
     data_ms = (time.perf_counter() - started) * 1000 - freshness_ms
     context = {"request": request, "active_nav": "bess", **data}
     response = templates.TemplateResponse(request, "bess_analytics.html", context)

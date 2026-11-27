@@ -33,12 +33,30 @@ DEFAULT_TECHNOLOGY = "Batteries"
 SETTLEMENT_HOURS = 0.5
 
 
-def _where_range(start: date, end: date, technology_type: str | None) -> tuple[str, list]:
+# Filter choices for the "Today's EAC revenue" card, keyed by a URL-safe slug. Each maps to the auction_product codes
+# it covers -- Dynamic Containment is DCL + DCH, etc. -- so the filter can be finer than service_type (all three
+# dynamic services share service_type "Response"). Order here is the order of the buttons on the page.
+SERVICE_FILTERS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "dc": ("Dynamic Containment", ("DCL", "DCH")),
+    "dm": ("Dynamic Moderation", ("DML", "DMH")),
+    "dr": ("Dynamic Regulation", ("DRL", "DRH")),
+    "qr": ("Quick Reserve", ("PQR", "NQR")),
+    "sr": ("Slow Reserve", ("PSR", "NSR")),
+    "br": ("Balancing Reserve", ("PBR", "NBR")),
+}
+
+
+def _where_range(
+    start: date, end: date, technology_type: str | None, products: tuple[str, ...] | None = None
+) -> tuple[str, list]:
     where = ["sd >= ?", "sd <= ?"]
     params: list = [start.isoformat(), end.isoformat()]
     if technology_type is not None:
         where.append("technology_type = ?")
         params.append(technology_type)
+    if products:
+        where.append(f"auction_product IN ({', '.join('?' * len(products))})")
+        params.extend(products)
     return " AND ".join(where), params
 
 
@@ -98,7 +116,10 @@ def market_summary(
 
 
 def daily_revenue_by_participant(
-    conn: sqlite3.Connection, day: date, technology_type: str | None = DEFAULT_TECHNOLOGY
+    conn: sqlite3.Connection,
+    day: date,
+    technology_type: str | None = DEFAULT_TECHNOLOGY,
+    service: str | None = None,
 ) -> dict:
     """Total EAC revenue for a single day, by participant -- cleared
     volume x clearing price x settlement-period length (see
@@ -118,7 +139,9 @@ def daily_revenue_by_participant(
       charting (see routes_bess.py) rather than clamping or hiding them
       from this function's own output.
     """
-    where, params = _where_range(day, day, technology_type)
+    # `service` is a SERVICE_FILTERS key (e.g. "dc"); None / unknown = every service.
+    products = SERVICE_FILTERS[service][1] if service in SERVICE_FILTERS else None
+    where, params = _where_range(day, day, technology_type, products)
     rows = conn.execute(
         f"""
         SELECT participant, SUM(executed_quantity * clearing_price) AS raw_sum,
@@ -147,6 +170,7 @@ def daily_revenue_by_participant(
     return {
         "date": day.isoformat(),
         "technology_type": technology_type,
+        "service": service if service in SERVICE_FILTERS else None,
         "by_participant": by_participant,
         "total_revenue_gbp": total_raw_sum * SETTLEMENT_HOURS,
         "total_cleared_mw": total_cleared_mw,

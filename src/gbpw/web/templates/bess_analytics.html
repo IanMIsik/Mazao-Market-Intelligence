@@ -31,15 +31,21 @@ and see their own EAC and Balancing Mechanism activity in detail.</p>
 
 <div class="today-card">
   <div class="today-card-head">
-    <h2>{{ 'Tomorrow' if auction_day == 'tomorrow' else "Today" }}'s EAC revenue &mdash; {{ selected_day.strftime('%a %d %b %Y') }}</h2>
+    <h2>{{ 'Tomorrow' if auction_day == 'tomorrow' else "Today" }}'s {{ service_label ~ ' ' if service_label }}EAC revenue &mdash; {{ selected_day.strftime('%a %d %b %Y') }}</h2>
     <div class="day-toggle">
-      <a href="?window={{ window }}&auction_day=today" class="{{ 'on' if auction_day == 'today' else '' }}">Today &middot; {{ today.strftime('%d %b') }}</a>
-      <a href="?window={{ window }}&auction_day=tomorrow" class="{{ 'on' if auction_day == 'tomorrow' else '' }}">Tomorrow &middot; {{ tomorrow.strftime('%d %b') }}</a>
+      <a href="?window={{ window }}&auction_day=today{% if service %}&amp;service={{ service }}{% endif %}" class="{{ 'on' if auction_day == 'today' else '' }}">Today &middot; {{ today.strftime('%d %b') }}</a>
+      <a href="?window={{ window }}&auction_day=tomorrow{% if service %}&amp;service={{ service }}{% endif %}" class="{{ 'on' if auction_day == 'tomorrow' else '' }}">Tomorrow &middot; {{ tomorrow.strftime('%d %b') }}</a>
     </div>
     <span class="section-note">EAC auctions clear day-ahead, so tomorrow's results are often already in by
     midday &mdash; use the toggle above if this card looks like it jumped a day. Independent of the window
     below &mdash; a live, partial picture, not a final tally. Click a segment for its own figures, click
     elsewhere to reset.</span>
+  </div>
+  <div class="service-filter" role="group" aria-label="Filter the chart by service">
+    <a href="?window={{ window }}&auction_day={{ auction_day }}" class="{{ 'on' if not service else '' }}">All services</a>
+    {% for key, label in service_filters.items() %}
+    <a href="?window={{ window }}&auction_day={{ auction_day }}&service={{ key }}" class="{{ 'on' if service == key else '' }}">{{ label }}</a>
+    {% endfor %}
   </div>
   {% if today_revenue.by_participant %}
   <div class="kpis" id="revenue-kpis">
@@ -75,7 +81,7 @@ and see their own EAC and Balancing Mechanism activity in detail.</p>
     <summary>Methodology &amp; scope</summary>
     <p class="section-note">Cleared volume &times; clearing price &times; settlement-period length
     (clearingPrice is published as £/MW/h, not a flat per-period rate) &mdash; not volume alone.
-    Scoped to <strong>Batteries</strong> only, same as the rest of this page &mdash; NESO's own
+    {% if service_label %}Filtered to <strong>{{ service_label }}</strong>. {% endif %}Scoped to <strong>Batteries</strong> only, same as the rest of this page &mdash; NESO's own
     published aggregates cover every technology, so they won't match this figure directly. An EFA
     block starting at 22:00 the previous day has its revenue split across both calendar days by
     settlement period, not attributed whole to a single day.
@@ -89,7 +95,8 @@ and see their own EAC and Balancing Mechanism activity in detail.</p>
   </details>
   {% else %}
   <div class="empty-state">
-    {% if auction_day == 'tomorrow' %}No EAC auctions have cleared for tomorrow yet.
+    {% if service_label %}No {{ service_label }} auctions have cleared for {{ 'tomorrow' if auction_day == 'tomorrow' else 'today' }} yet.
+    {% elif auction_day == 'tomorrow' %}No EAC auctions have cleared for tomorrow yet.
     {% else %}No EAC auctions have cleared yet today.{% endif %}
   </div>
   {% endif %}
@@ -120,9 +127,9 @@ and see their own EAC and Balancing Mechanism activity in detail.</p>
   <div class="row">
     <div class="flabel">Window</div>
     <div class="range">
-      <a href="?window=7&auction_day={{ auction_day }}" class="{{ 'on' if window == 7 else '' }}">Last 7 days</a>
-      <a href="?window=30&auction_day={{ auction_day }}" class="{{ 'on' if window == 30 else '' }}">Last 30 days</a>
-      <a href="?window=90&auction_day={{ auction_day }}" class="{{ 'on' if window == 90 else '' }}">Last 90 days</a>
+      <a href="?window=7&auction_day={{ auction_day }}{% if service %}&amp;service={{ service }}{% endif %}" class="{{ 'on' if window == 7 else '' }}">Last 7 days</a>
+      <a href="?window=30&auction_day={{ auction_day }}{% if service %}&amp;service={{ service }}{% endif %}" class="{{ 'on' if window == 30 else '' }}">Last 30 days</a>
+      <a href="?window=90&auction_day={{ auction_day }}{% if service %}&amp;service={{ service }}{% endif %}" class="{{ 'on' if window == 90 else '' }}">Last 90 days</a>
     </div>
   </div>
 </div>

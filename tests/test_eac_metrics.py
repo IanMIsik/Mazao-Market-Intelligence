@@ -195,3 +195,31 @@ def test_latest_available_date(tmp_path):
     _seed(conn)
     assert eac_metrics.latest_available_date(conn) == END
     assert eac_metrics.latest_available_date(conn, technology_type="Wind") == START
+
+
+def test_daily_revenue_by_participant_filters_by_service(tmp_path):
+    conn = connect(tmp_path / "test.db")
+    _seed(conn)
+
+    # Dynamic Containment = DCL + DCH: only Alpha has those on START (10@5 + 6@8, x0.5h).
+    dc = eac_metrics.daily_revenue_by_participant(conn, START, service="dc")
+    assert [r["participant"] for r in dc["by_participant"]] == ["Alpha Energy"]
+    assert dc["total_revenue_gbp"] == 49.0  # (10*5 + 6*8) * 0.5, the Quick Reserve row is excluded
+    assert dc["service"] == "dc"
+
+    # Dynamic Regulation: Beta's DRL row only (its DRH row is on another day).
+    dr = eac_metrics.daily_revenue_by_participant(conn, START, service="dr")
+    assert [r["participant"] for r in dr["by_participant"]] == ["Beta Storage"]
+    assert dr["total_revenue_gbp"] == 60.0
+
+    # Nothing cleared in a service -> empty, not an error.
+    br = eac_metrics.daily_revenue_by_participant(conn, START, service="br")
+    assert br["by_participant"] == [] and br["total_revenue_gbp"] == 0.0
+
+
+def test_daily_revenue_by_participant_unknown_service_means_all(tmp_path):
+    conn = connect(tmp_path / "test.db")
+    _seed(conn)
+    everything = eac_metrics.daily_revenue_by_participant(conn, START)
+    for junk in (None, "", "nonsense", "dc'; DROP TABLE eac_results; --"):
+        assert eac_metrics.daily_revenue_by_participant(conn, START, service=junk)["total_revenue_gbp"]             == everything["total_revenue_gbp"]

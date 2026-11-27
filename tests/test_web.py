@@ -147,6 +147,39 @@ def test_bess_page_auction_day_toggle_switches_between_today_and_tomorrow(tmp_pa
     assert f'&mdash; {tomorrow.strftime("%a %d %b %Y")}' in r.text
 
 
+def test_bess_page_service_filter_limits_the_donut_to_one_service(tmp_path):
+    today = date.today()
+    day = dict(sd=today, delivery_start=f"{today.isoformat()}T00:00:00", delivery_end=f"{today.isoformat()}T00:30:00")
+    conn = connect(tmp_path / "test.db")
+    upsert_eac_results(conn, [
+        _eac_row(neso_id=1, auction_unit="AUNIT01", participant="Alpha Energy", auction_product="DCL", **day),
+        _eac_row(neso_id=2, auction_unit="AUNIT02", participant="Beta Storage", service_type="Quick Reserve",
+                 auction_product="PQR", **day),
+    ])
+    conn.close()
+    client = _client(tmp_path / "test.db")
+
+    r = client.get("/bess?service=dc")
+    assert r.status_code == 200
+    assert "Dynamic Containment EAC revenue" in r.text
+    assert 'id="kpi-participants">1<' in r.text
+    assert "Alpha Energy" in r.text and "Beta Storage" not in r.text
+    # the other buttons and the window/day links keep the choice
+    assert "service=qr" in r.text and "auction_day=tomorrow&amp;service=dc" in r.text
+
+    r = client.get("/bess?service=qr")
+    assert "Beta Storage" in r.text and "Alpha Energy" not in r.text
+
+    # Slow Reserve has no auctions in this data -> the card says so rather than showing a blank chart
+    r = client.get("/bess?service=sr")
+    assert "No Slow Reserve auctions have cleared for today yet." in r.text
+
+    # No filter, and junk, both mean every service.
+    for url in ("/bess", "/bess?service=nonsense"):
+        r = client.get(url)
+        assert "Alpha Energy" in r.text and "Beta Storage" in r.text
+
+
 def test_bess_page_auction_day_invalid_value_falls_back_to_today(tmp_path):
     conn = connect(tmp_path / "test.db")
     conn.close()
@@ -553,10 +586,10 @@ def test_bess_simultaneous_first_views_build_only_once(tmp_path, monkeypatch):
     conn.close()
     real, calls = bess_cache.build_page_data, []
 
-    def slow_build(db, window, auction_day):
+    def slow_build(db, window, auction_day, service=""):
         calls.append(1)
         _time.sleep(0.3)
-        return real(db, window, auction_day)
+        return real(db, window, auction_day, service)
 
     monkeypatch.setattr(bess_cache, "build_page_data", slow_build)
     client = _client(tmp_path / "test.db")

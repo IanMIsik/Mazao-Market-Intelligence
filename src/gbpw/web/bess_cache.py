@@ -6,7 +6,7 @@ rows plus the matching `bm_cashflows` rows, and when those pages are not in the 
 disk reads on every visit -- even though nothing changes between background-refresh cycles (every 5 minutes).
 
 What: the data the template needs (everything except the `request`) is memoised per
-(database, last fetch timestamp, window, auction_day, today). Any new fetch changes the timestamp, so a cached
+(database, last fetch timestamp, window, auction_day, service, today). Any new fetch changes the timestamp, so a cached
 entry can never outlive the data it was built from. background_refresh.py calls `warm()` after each cycle to
 build the default view off the request path, so the first visitor after a refresh gets a cache hit too.
 
@@ -62,9 +62,15 @@ def normalise_auction_day(auction_day: str) -> str:
     return auction_day if auction_day in ("today", "tomorrow") else "today"
 
 
-def build_page_data(db: sqlite3.Connection, window: int, auction_day: str) -> dict:
+def normalise_service(service: str) -> str:
+    """A eac_metrics.SERVICE_FILTERS key, or "" (every service) for anything else."""
+    return service if service in eac_metrics.SERVICE_FILTERS else ""
+
+
+def build_page_data(db: sqlite3.Connection, window: int, auction_day: str, service: str = "") -> dict:
     """Everything bess_analytics.html needs except `request` / `active_nav`. This is the expensive part."""
     auction_day = normalise_auction_day(auction_day)
+    service = normalise_service(service)
     start, end = window_dates(db, window)
 
     summary = eac_metrics.market_summary(db, start, end)
@@ -87,7 +93,7 @@ def build_page_data(db: sqlite3.Connection, window: int, auction_day: str) -> di
     today = date.today()
     tomorrow = today + timedelta(days=1)
     selected_day = tomorrow if auction_day == "tomorrow" else today
-    today_revenue = eac_metrics.daily_revenue_by_participant(db, selected_day)
+    today_revenue = eac_metrics.daily_revenue_by_participant(db, selected_day, service=service or None)
 
     # A donut can't represent a negative share of a whole -- clearing_price
     # can be genuinely negative (a unit paying to provide response), so
@@ -114,6 +120,9 @@ def build_page_data(db: sqlite3.Connection, window: int, auction_day: str) -> di
         "today": today,
         "tomorrow": tomorrow,
         "auction_day": auction_day,
+        "service": service,
+        "service_label": eac_metrics.SERVICE_FILTERS[service][0] if service else "",
+        "service_filters": {k: v[0] for k, v in eac_metrics.SERVICE_FILTERS.items()},
         "selected_day": selected_day,
         "today_revenue": today_revenue,
         "today_revenue_svg": charts_bess.daily_revenue_donut_svg(positive_participants),
@@ -134,13 +143,16 @@ def _db_identity(db: sqlite3.Connection) -> str:
     return (row[2] if row and row[2] else ":memory:")
 
 
-def get_page_data(db: sqlite3.Connection, last_updated: str, window: int, auction_day: str) -> tuple[dict, bool]:
+def get_page_data(
+    db: sqlite3.Connection, last_updated: str, window: int, auction_day: str, service: str = ""
+) -> tuple[dict, bool]:
     """(page data, served_from_cache). `last_updated` is storage.latest_fetch_ts(); callers already have it."""
     auction_day = normalise_auction_day(auction_day)
+    service = normalise_service(service)
     if not last_updated:  # nothing tells us when the data last changed, so we cannot know a cached copy is current
-        return build_page_data(db, window, auction_day), False
-    key = (_db_identity(db), last_updated, window, auction_day, date.today())
-    return _cache.get_or_build(key, lambda: build_page_data(db, window, auction_day))
+        return build_page_data(db, window, auction_day, service), False
+    key = (_db_identity(db), last_updated, window, auction_day, service, date.today())
+    return _cache.get_or_build(key, lambda: build_page_data(db, window, auction_day, service))
 
 
 def clear() -> None:
