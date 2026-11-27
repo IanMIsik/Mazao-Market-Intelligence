@@ -30,18 +30,35 @@ def _nice_axis(max_val: float) -> tuple[float, float]:
     return step * math.ceil(max_val / step), step
 
 
-def hero_chart_svg(day_ahead: list[dict], imbalance: list[dict], days: list[dict]) -> str:
-    all_vals = [r["value"] for r in day_ahead] + [r["value"] for r in imbalance]
+def hero_chart_svg(
+    day_ahead: list[dict], imbalance: list[dict], days: list[dict], market_index: list[dict] | None = None
+) -> str:
+    """`market_index` (optional) is a second price line drawn alongside the headline day-ahead line."""
+    market_index = market_index or []
+    all_vals = [r["value"] for r in day_ahead] + [r["value"] for r in imbalance] + [r["value"] for r in market_index]
     axis_max, step = _nice_axis(max(all_vals) if all_vals else 100)
 
     def y(v: float) -> float:
         return HERO_Y_ZERO - (v / axis_max) * (HERO_Y_ZERO - HERO_Y_TOP)
 
-    n = len(day_ahead)
+    # Every line is placed by its real (day, settlement period) slot in the week, so a line with a missing period
+    # (a tolerated day-ahead gap) still lines up with the others instead of squeezing leftwards.
+    offsets: dict[str, int] = {}
+    cum = 0
+    for d in days:
+        offsets[d["date"]] = cum
+        cum += d["periods"]
+    n = cum
     span = HERO_X1 - HERO_X0
 
     def x(i: int) -> float:
         return HERO_X0 + (i / (n - 1)) * span if n > 1 else HERO_X0
+
+    def slot(r: dict) -> int:
+        return offsets[r["sd"]] + r["sp"] - 1
+
+    def points(rows: list[dict]) -> str:
+        return " ".join(f"{x(slot(r)):.1f},{y(r['value']):.1f}" for r in rows)
 
     parts: list[str] = []
 
@@ -67,18 +84,19 @@ def hero_chart_svg(day_ahead: list[dict], imbalance: list[dict], days: list[dict
         day_label_parts.append(f'<text class="ax" x="{mid_x:.1f}" y="216" text-anchor="middle">{d["short_label"]}</text>')
         cum += d["periods"]
 
-    # imbalance polyline (drawn first, sits behind day-ahead)
-    imb_points = " ".join(f"{x(i):.1f},{y(r['value']):.1f}" for i, r in enumerate(imbalance))
-    parts.append(f'<polyline class="imb" points="{imb_points}"/>')
+    # imbalance polyline (drawn first, sits behind the price lines)
+    parts.append(f'<polyline class="imb" points="{points(imbalance)}"/>')
+
+    # Market Index Price, behind the headline day-ahead line
+    if market_index:
+        parts.append(f'<polyline class="mid" points="{points(market_index)}"/>')
 
     # day-ahead polyline
-    da_points = " ".join(f"{x(i):.1f},{y(r['value']):.1f}" for i, r in enumerate(day_ahead))
-    parts.append(f'<polyline class="da" points="{da_points}"/>')
+    parts.append(f'<polyline class="da" points="{points(day_ahead)}"/>')
 
     # week-high imbalance marker
-    peak_i = max(range(len(imbalance)), key=lambda i: imbalance[i]["value"])
-    peak = imbalance[peak_i]
-    mx, my = x(peak_i), y(peak["value"])
+    peak = max(imbalance, key=lambda r: r["value"])
+    mx, my = x(slot(peak)), y(peak["value"])
     parts.append(f'<circle class="mark" cx="{mx:.1f}" cy="{my:.1f}" r="4"/>')
     parts.append(f'<line class="markline" x1="{mx:.1f}" x2="{mx:.1f}" y1="{my + 6:.1f}" y2="{HERO_Y_AXIS_BOTTOM}"/>')
     label = f"£{peak['value']:.0f} imbalance, {peak['day_label']} SP{peak['sp']}"
@@ -95,10 +113,11 @@ def hero_chart_svg(day_ahead: list[dict], imbalance: list[dict], days: list[dict
 
     parts.extend(day_label_parts)
 
+    title = "Half-hourly day-ahead" + (", market index" if market_index else "") + " and imbalance prices across the week, in pounds per megawatt hour"
     body = "\n  ".join(parts)
     return (
         '<svg viewBox="0 0 1000 232" role="img" aria-labelledby="heroTitle" preserveAspectRatio="xMidYMid meet">\n'
-        '  <title id="heroTitle">Half-hourly day-ahead and imbalance prices across the week, in pounds per megawatt hour</title>\n'
+        f'  <title id="heroTitle">{title}</title>\n'
         f"  {body}\n"
         "</svg>"
     )

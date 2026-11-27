@@ -29,7 +29,8 @@ def _seed_full_week(conn, dates, day_ahead_by_day):
         da = day_ahead_by_day[i]
         rows = []
         for sp in range(1, 49):
-            rows.append(PriceRow("day_ahead", d, sp, "NA", da[sp - 1]))
+            rows.append(PriceRow("n2ex_da", d, sp, "NA", da[sp - 1]))  # headline day-ahead (NESO N2EX)
+            rows.append(PriceRow("day_ahead", d, sp, "NA", da[sp - 1] + 1))  # Elexon Market Index, the 2nd chart line
             rows.append(PriceRow("imbalance", d, sp, "latest", da[sp - 1] + 5))
             rows.append(PriceRow("wind", d, sp, "NA", 3000.0))
             rows.append(PriceRow("total_generation", d, sp, "NA", 10000.0))
@@ -104,7 +105,7 @@ def test_build_week_tolerates_partial_day_ahead(tmp_path):
     _seed_full_week(conn, dates, day_ahead_by_day)
 
     conn.execute(
-        "DELETE FROM prices WHERE series='day_ahead' AND sd=? AND sp IN (47, 48)",
+        "DELETE FROM prices WHERE series='n2ex_da' AND sd=? AND sp IN (47, 48)",
         (dates[3].isoformat(),),
     )
     conn.commit()
@@ -127,10 +128,43 @@ def test_build_week_raises_when_day_ahead_entirely_missing_for_a_day(tmp_path):
     _seed_full_week(conn, dates, day_ahead_by_day)
 
     conn.execute(
-        "DELETE FROM prices WHERE series='day_ahead' AND sd=?",
+        "DELETE FROM prices WHERE series='n2ex_da' AND sd=?",
         (dates[3].isoformat(),),
     )
     conn.commit()
 
     with pytest.raises(IncompleteWeekError):
         build_week(conn, WEEK_ENDING)
+
+
+def test_build_week_headline_is_n2ex_and_market_index_is_a_second_series(tmp_path):
+    conn = connect(tmp_path / "test.db")
+    dates = week_dates(WEEK_ENDING)
+    _seed_full_week(conn, dates, [[50.0] * 48 for _ in range(7)])
+
+    facts = build_week(conn, WEEK_ENDING)
+
+    assert facts["day_ahead_source"] == "n2ex"
+    assert facts["kpi"]["avg_day_ahead"] == 50.0  # N2EX, not the Market Index (51.0)
+    assert {r["value"] for r in facts["half_hourly"]["day_ahead"]} == {50.0}
+    assert len(facts["half_hourly"]["market_index"]) == 7 * 48
+    assert {r["value"] for r in facts["half_hourly"]["market_index"]} == {51.0}
+
+
+def test_build_week_before_nesos_history_falls_back_to_the_market_index(tmp_path):
+    # NESO's N2EX history starts 2021-09-20, so older weeks must still rebuild -- from the Market Index alone.
+    conn = connect(tmp_path / "test.db")
+    old_week = date(2020, 3, 1)  # a Sunday
+    dates = week_dates(old_week)
+    for d in dates:
+        upsert_prices(conn, [
+            row for sp in range(1, 49) for row in (
+                PriceRow("day_ahead", d, sp, "NA", 40.0), PriceRow("imbalance", d, sp, "latest", 45.0),
+                PriceRow("wind", d, sp, "NA", 3000.0), PriceRow("total_generation", d, sp, "NA", 10000.0),
+                PriceRow("demand", d, sp, "NA", 25000.0),
+            )
+        ])
+    facts = build_week(conn, old_week)
+    assert facts["day_ahead_source"] == "mid"
+    assert facts["kpi"]["avg_day_ahead"] == 40.0
+    assert facts["half_hourly"]["market_index"] == []  # no second line: it would just repeat the headline

@@ -177,8 +177,10 @@ def daily_revenue_donut_svg(slices: list[dict]) -> str:
             f'stroke="{colors[i]}" stroke-width="{stroke_w}" '
             f'stroke-dasharray="{arc:.2f} {circumference - arc:.2f}" stroke-dashoffset="{-cumulative:.2f}" '
             f'data-participant="{label}" data-revenue="{r["revenue_gbp"]:.2f}" '
-            f'data-avg-price="{avg_price_attr}" data-mw="{r["cleared_mw"]:.2f}" data-pct="{frac * 100:.1f}">'
-            f'<title>{label}: £{r["revenue_gbp"]:,.0f} ({frac * 100:.1f}% of today\'s revenue)</title>'
+            f'data-avg-price="{avg_price_attr}" data-mw="{r["cleared_mw"]:.2f}" '
+            f'data-avg-mw="{r["avg_mw"]:.2f}" data-mwh="{r["procured_mwh"]:.2f}" data-pct="{frac * 100:.1f}">'
+            f'<title>{label}: £{r["revenue_gbp"]:,.0f} ({frac * 100:.1f}% of today\'s revenue), '
+            f'{r["avg_mw"]:,.1f} MW avg / {r["procured_mwh"]:,.0f} MWh procured</title>'
             f"</circle>"
         )
         if frac >= DONUT_LABEL_MIN_FRACTION:

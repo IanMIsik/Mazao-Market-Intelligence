@@ -60,6 +60,14 @@ and see their own EAC and Balancing Mechanism activity in detail.</p>
       </div>
     </div>
     <div class="kpi">
+      <div class="k">Capacity procured</div>
+      <div class="v num" id="kpi-avg-mw">{{ today_revenue.total_avg_mw|commas(1) }} <small>MW avg</small></div>
+    </div>
+    <div class="kpi">
+      <div class="k">Energy procured</div>
+      <div class="v num" id="kpi-mwh">{{ today_revenue.total_procured_mwh|commas(0) }} <small>MWh</small></div>
+    </div>
+    <div class="kpi">
       <div class="k">Market participants</div>
       <div class="v num" id="kpi-participants">{{ today_revenue.participants_active }}</div>
     </div>
@@ -72,13 +80,17 @@ and see their own EAC and Balancing Mechanism activity in detail.</p>
     </div>
     <div class="donut-legend">
       {% for entry in today_revenue_legend %}
-      <div class="legend-item"><span class="swatch" style="background:{{ entry.color }};"></span>{{ entry.participant }}<span class="pct">{{ entry.pct|commas(1) }}%</span></div>
+      <div class="legend-item"><span class="swatch" style="background:{{ entry.color }};"></span>{{ entry.participant }}<span class="pct">{{ entry.pct|commas(1) }}%</span><span class="legend-mwh">{{ entry.avg_mw|commas(1) }} MW &middot; {{ entry.procured_mwh|commas(0) }} MWh</span></div>
       {% endfor %}
     </div>
   </div>
 
   <details>
     <summary>Methodology &amp; scope</summary>
+    <p class="section-note"><strong>Capacity procured</strong> is the average MW held over the day and
+    <strong>energy procured</strong> is that capacity &times; hours (MW &times; 0.5 h per settlement period,
+    summed) &mdash; EAC buys availability, so these are MWh of capacity held, not energy delivered. The
+    services overlap in time, so across services the average MW is the sum of concurrent holdings.</p>
     <p class="section-note">Cleared volume &times; clearing price &times; settlement-period length
     (clearingPrice is published as £/MW/h, not a flat per-period rate) &mdash; not volume alone.
     {% if service_label %}Filtered to <strong>{{ service_label }}</strong>. {% endif %}Scoped to <strong>Batteries</strong> only, same as the rest of this page &mdash; NESO's own
@@ -432,6 +444,8 @@ Cashflow only &mdash; accepted bid/offer volumes (MWh) need a separate ISPSTACK 
   var kpiRevenue = document.getElementById('kpi-revenue');
   var kpiAvgPrice = document.getElementById('kpi-avg-price');
   var kpiParticipants = document.getElementById('kpi-participants');
+  var kpiAvgMw = document.getElementById('kpi-avg-mw');
+  var kpiMwh = document.getElementById('kpi-mwh');
   var centerLabel = document.getElementById('donut-selected-label');
   var slices = svg.querySelectorAll('.donut-slice');
   var selected = null;
@@ -439,10 +453,13 @@ Cashflow only &mdash; accepted bid/offer volumes (MWh) need a separate ISPSTACK 
   var groupTotals = {
     revenue: {{ today_revenue.total_revenue_gbp }},
     avgPrice: {{ today_revenue.avg_clearing_price if today_revenue.avg_clearing_price is not none else 'null' }},
-    participants: {{ today_revenue.participants_active }}
+    participants: {{ today_revenue.participants_active }},
+    avgMw: {{ today_revenue.total_avg_mw }},
+    mwh: {{ today_revenue.total_procured_mwh }}
   };
 
   function fmtMoney(v) { return '£' + Number(v).toLocaleString('en-GB', {maximumFractionDigits: 2}); }
+  function fmtNum(v, d) { return Number(v).toLocaleString('en-GB', {minimumFractionDigits: d, maximumFractionDigits: d}); }
   function fmtPrice(v) { return v === null ? '—' : fmtMoney(v) + '/MW/h'; }
 
   function render() {
@@ -450,11 +467,15 @@ Cashflow only &mdash; accepted bid/offer volumes (MWh) need a separate ISPSTACK 
       kpiRevenue.textContent = fmtMoney(selected.dataset.revenue);
       kpiAvgPrice.textContent = fmtPrice(selected.dataset.avgPrice === '' ? null : Number(selected.dataset.avgPrice));
       kpiParticipants.textContent = '1';
+      kpiAvgMw.innerHTML = fmtNum(selected.dataset.avgMw, 1) + ' <small>MW avg</small>';
+      kpiMwh.innerHTML = fmtNum(selected.dataset.mwh, 0) + ' <small>MWh</small>';
       centerLabel.textContent = selected.dataset.participant;
     } else {
       kpiRevenue.textContent = fmtMoney(groupTotals.revenue);
       kpiAvgPrice.textContent = fmtPrice(groupTotals.avgPrice);
       kpiParticipants.textContent = String(groupTotals.participants);
+      kpiAvgMw.innerHTML = fmtNum(groupTotals.avgMw, 1) + ' <small>MW avg</small>';
+      kpiMwh.innerHTML = fmtNum(groupTotals.mwh, 0) + ' <small>MWh</small>';
       centerLabel.textContent = 'All participants';
     }
   }

@@ -122,7 +122,7 @@ def _refresh_body(db_path: Path) -> None:
     # cost this cycle is real but capped, not unbounded.
     monday = today - timedelta(days=today.weekday())
     live_market_days = [monday + timedelta(days=i) for i in range((today - monday).days + 1)]
-    ingest_week_parallel(db_path, live_market_days)
+    ingest_week_parallel(db_path, live_market_days, n2ex=False)
     logger.info(
         "background refresh: re-ingested Live Market fundamentals (incl. solar/forecasts/interconnectors) for %s..%s",
         live_market_days[0], today,

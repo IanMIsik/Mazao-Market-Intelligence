@@ -49,7 +49,10 @@ def _env() -> Environment:
 def render_week(facts: dict, narrative: dict, built_at_utc: datetime) -> str:
     days = facts["days"]
 
-    hero_svg = charts.hero_chart_svg(facts["half_hourly"]["day_ahead"], facts["half_hourly"]["imbalance"], days)
+    hero_svg = charts.hero_chart_svg(
+        facts["half_hourly"]["day_ahead"], facts["half_hourly"]["imbalance"], days,
+        facts["half_hourly"].get("market_index"),  # absent in reports built before the Market Index line existed
+    )
     wind_spark = charts.driver_sparkline_svg(
         [d["wind_avg_gw"] for d in days], [d["dow_letter"] for d in days], "w",
         "Daily average wind output in gigawatts",
@@ -87,6 +90,9 @@ def render_week(facts: dict, narrative: dict, built_at_utc: datetime) -> str:
         "days": days,
         "run_basis": facts["run_basis"],
         "day_ahead_gaps": facts.get("day_ahead_gaps", []),
+        # Reports built before NESO's N2EX price became the headline have no such key: they used the Market Index.
+        "day_ahead_source": facts.get("day_ahead_source", "mid"),
+        "has_market_index": bool(facts["half_hourly"].get("market_index")),
     }
     template = _env().get_template("template.html.j2")
     return template.render(**context)

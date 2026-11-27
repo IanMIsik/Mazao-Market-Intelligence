@@ -144,7 +144,7 @@ def _print_status(conn, week_ending: date, history_days: int) -> bool:
         if facts["day_ahead_gaps"]:
             print(f"Week ending {week_ending} builds, but with day-ahead gaps (tolerated, not fatal):")
             for gap in facts["day_ahead_gaps"]:
-                print(f"  {gap['date']}: missing periods {gap['missing_periods']} (no priced MID trade)")
+                print(f"  {gap['date']}: missing periods {gap['missing_periods']} (no day-ahead price)")
         else:
             print(f"Week ending {week_ending} is complete (all settlement periods present).")
     except IncompleteWeekError as e:

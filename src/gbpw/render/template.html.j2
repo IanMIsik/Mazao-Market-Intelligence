@@ -66,6 +66,7 @@
   .daysep { stroke:var(--rule); stroke-width:1; stroke-dasharray:2 3; }
   .da { fill:none; stroke:var(--navy); stroke-width:1.8; stroke-linejoin:round; }
   .imb { fill:none; stroke:#A9BACB; stroke-width:1; stroke-linejoin:round; }
+  .mid { fill:none; stroke:#C98B2B; stroke-width:1.3; stroke-linejoin:round; stroke-dasharray:4 2.5; }
   .mark { fill:var(--signal); }
   .markline { stroke:var(--signal); stroke-width:1; stroke-dasharray:2 2; }
   .note { font-family:var(--sans); font-size:12px; fill:var(--signal); font-variant-numeric:tabular-nums; }
@@ -148,7 +149,8 @@
 
 {{ hero_svg }}
 <div class="legend">
-  <span><span class="swatch" style="background:var(--navy)"></span>Day-ahead</span>
+  <span><span class="swatch" style="background:var(--navy)"></span>{{ 'Day-ahead (N2EX)' if day_ahead_source == 'n2ex' else 'Day-ahead' }}</span>
+  {% if has_market_index %}<span><span class="swatch" style="background:#C98B2B"></span>Market Index Price</span>{% endif %}
   <span><span class="swatch" style="background:#A9BACB"></span>Imbalance</span>
   <span><span class="swatch" style="background:var(--signal)"></span>Week high</span>
 </div>
@@ -249,11 +251,11 @@ the daily mean, which is when a battery charges. Red is above it.</p>
 <footer>
   <strong>Data, assumptions and limits</strong>
   <dl>
-    <dt>Sources</dt><dd>Elexon Insights (MID, DISEBSP, FUELHH, INDO). Day-ahead reference is Elexon's Market Index Data, volume-weighted across reporting providers.</dd>
+    <dt>Sources</dt><dd>{% if day_ahead_source == 'n2ex' %}NESO Data Portal (N2EX GB day-ahead auction price, hourly) and Elexon Insights (MID, DISEBSP, FUELHH, INDO). The day-ahead price is NESO's N2EX auction result, applied to both half-hours of each delivery hour; the Market Index Price (Elexon's Market Index Data, volume-weighted across reporting providers) is shown as a second line on the chart.{% else %}Elexon Insights (MID, DISEBSP, FUELHH, INDO). Day-ahead reference is Elexon's Market Index Data, volume-weighted across reporting providers.{% endif %}</dd>
     <dt>Time basis</dt><dd>Settlement periods 1 to 48, Europe/London. Clock-change days carry 46 or 50 periods.</dd>
     <dt>Data vintage</dt><dd>{{ run_basis }} Extracted {{ extracted_display }}.</dd>
     {% if day_ahead_gaps %}
-    <dt>Day-ahead coverage</dt><dd>{% for g in day_ahead_gaps %}{{ g.date }}: {{ g.expected - g.missing_periods|length }} of {{ g.expected }} periods ({{ g.missing_periods|length }} had no priced trade from either MID provider){% if not loop.last %}. {% endif %}{% endfor %}. Figures for these days are computed from the periods that were priced.</dd>
+    <dt>Day-ahead coverage</dt><dd>{% for g in day_ahead_gaps %}{{ g.date }}: {{ g.expected - g.missing_periods|length }} of {{ g.expected }} periods ({{ g.missing_periods|length }} {% if day_ahead_source == 'n2ex' %}had no N2EX price{% else %}had no priced trade from either MID provider{% endif %}){% if not loop.last %}. {% endif %}{% endfor %}. Figures for these days are computed from the periods that were priced.</dd>
     {% endif %}
     <dt>Spread method</dt><dd>Best 1-hour spread is the mean of the two highest periods less the two lowest, within the same day. No cycling limits, degradation or round-trip losses applied.</dd>
     <dt>Status</dt><dd>Indicative market commentary. Not a basis for trading decisions and not an offer or recommendation.</dd>

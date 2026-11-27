@@ -93,7 +93,7 @@ def test_refresh_once_ingests_the_whole_in_progress_week_not_just_today(tmp_path
     monkeypatch.setattr(background_refresh, "connect", lambda db_path: gbpw_connect(db_path))
 
     captured = {}
-    monkeypatch.setattr(background_refresh, "ingest_week_parallel", lambda db_path, dates: captured.setdefault("dates", dates))
+    monkeypatch.setattr(background_refresh, "ingest_week_parallel", lambda db_path, dates, **k: captured.setdefault("dates", dates))
 
     background_refresh._refresh_once(tmp_path / "gbpw.db")
 

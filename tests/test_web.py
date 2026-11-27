@@ -32,7 +32,8 @@ def _seed_gbpw_report(conn, week_ending=WEEK_ENDING, headline="Test week headlin
     for d in dates:
         rows = []
         for sp in range(1, 49):
-            rows.append(PriceRow("day_ahead", d, sp, "NA", 50.0))
+            rows.append(PriceRow("n2ex_da", d, sp, "NA", 50.0))
+            rows.append(PriceRow("day_ahead", d, sp, "NA", 52.0))
             rows.append(PriceRow("imbalance", d, sp, "latest", 55.0))
             rows.append(PriceRow("wind", d, sp, "NA", 3000.0))
             rows.append(PriceRow("total_generation", d, sp, "NA", 10000.0))
@@ -680,3 +681,20 @@ def test_ppa_warm_prebuilds_the_default_view_and_never_raises(tmp_path, monkeypa
     monkeypatch.setattr(ppa_cache, "build_page_data", boom)
     ppa_cache.clear()
     ppa_cache.warm(tmp_path / "test.db")  # must not propagate into the refresh loop
+
+
+def test_bess_page_shows_capacity_and_energy_procured_for_total_and_each_slice(tmp_path):
+    today = date.today()
+    day = dict(sd=today, delivery_start=f"{today.isoformat()}T00:00:00", delivery_end=f"{today.isoformat()}T00:30:00")
+    conn = connect(tmp_path / "test.db")
+    upsert_eac_results(conn, [
+        _eac_row(neso_id=1, auction_unit="AUNIT01", participant="Alpha Energy", executed_quantity=48.0, **day),
+        _eac_row(neso_id=2, auction_unit="AUNIT02", participant="Beta Storage", executed_quantity=24.0, **day),
+    ])
+    conn.close()
+    r = _client(tmp_path / "test.db").get("/bess")
+    assert r.status_code == 200
+    assert 'id="kpi-mwh">36 <small>MWh</small>' in r.text       # (48 + 24) MW x 0.5 h
+    assert 'id="kpi-avg-mw">1.5 <small>MW avg</small>' in r.text  # 36 MWh / 24 h
+    assert 'data-mwh="24.00"' in r.text and 'data-avg-mw="1.00"' in r.text  # Alpha's slice
+    assert "1.0 MW &middot; 24 MWh" in r.text                      # and its legend line

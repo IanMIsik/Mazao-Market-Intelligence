@@ -105,7 +105,8 @@ def build_page_data(db: sqlite3.Connection, window: int, auction_day: str, servi
     donut_colors = charts_bess.donut_colors(len(positive_participants))
     positive_total_gbp = sum(r["revenue_gbp"] for r in positive_participants) or 1.0
     today_revenue_legend = [
-        {"participant": r["participant"], "color": c, "pct": r["revenue_gbp"] / positive_total_gbp * 100}
+        {"participant": r["participant"], "color": c, "pct": r["revenue_gbp"] / positive_total_gbp * 100,
+         "avg_mw": r["avg_mw"], "procured_mwh": r["procured_mwh"]}
         for r, c in zip(positive_participants[:8], donut_colors[:8])
     ]
 

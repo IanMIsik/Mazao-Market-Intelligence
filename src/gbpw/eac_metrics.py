@@ -19,6 +19,8 @@ from __future__ import annotations
 import sqlite3
 from datetime import date
 
+from .settlement import periods_in_date
+
 DEFAULT_TECHNOLOGY = "Batteries"
 
 # NESO's own datastore field metadata for this resource (fetched live,
@@ -152,6 +154,12 @@ def daily_revenue_by_participant(
         params,
     ).fetchall()
 
+    # Capacity procured, not energy delivered: EAC buys availability. A row is one MW figure held for one 30-minute
+    # period, so MW x 0.5 h summed over the day is MWh of availability, and dividing by the day's hours gives the
+    # average MW held. (Services overlap in time -- a battery can hold Dynamic Containment and Quick Reserve at once --
+    # so across services the MWh add up but the average MW is a sum of concurrent holdings.)
+    day_hours = periods_in_date(day) * SETTLEMENT_HOURS
+
     by_participant = []
     total_raw_sum = 0.0
     total_cleared_mw = 0.0
@@ -164,6 +172,8 @@ def daily_revenue_by_participant(
             "participant": p,
             "revenue_gbp": raw_sum * SETTLEMENT_HOURS,
             "cleared_mw": cleared_mw,
+            "procured_mwh": cleared_mw * SETTLEMENT_HOURS,
+            "avg_mw": cleared_mw * SETTLEMENT_HOURS / day_hours,
             "avg_clearing_price": (raw_sum / cleared_mw) if cleared_mw else None,
         })
 
@@ -174,6 +184,8 @@ def daily_revenue_by_participant(
         "by_participant": by_participant,
         "total_revenue_gbp": total_raw_sum * SETTLEMENT_HOURS,
         "total_cleared_mw": total_cleared_mw,
+        "total_procured_mwh": total_cleared_mw * SETTLEMENT_HOURS,
+        "total_avg_mw": total_cleared_mw * SETTLEMENT_HOURS / day_hours,
         "avg_clearing_price": (total_raw_sum / total_cleared_mw) if total_cleared_mw else None,
         "participants_active": len(by_participant),
     }

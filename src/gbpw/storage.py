@@ -39,6 +39,8 @@ Schema:
 
 Series stored in `prices`:
     day_ahead        -- Elexon Market Index Data, GBP/MWh          (run='NA')
+    n2ex_da          -- NESO N2EX GB day-ahead auction price, GBP/MWh, hourly applied to both half-hours (run='NA');
+                        GB Power Weekly's headline day-ahead price (see ingest/neso_n2ex.py)
     imbalance         -- Elexon settlement system price, GBP/MWh    (run=<see below>)
     wind              -- wind generation, MW                       (run='NA')
     total_generation  -- generation-type total (excl. interconnectors), MW (run='NA')

@@ -14,6 +14,7 @@ import sqlite3
 import statistics
 from datetime import date, datetime, timedelta
 
+from .ingest.neso_n2ex import FIRST_COMPLETE_DAY as N2EX_FIRST_DAY, SERIES as N2EX_SERIES
 from .settlement import periods_in_date, week_dates
 from .storage import series_for_week
 
@@ -21,15 +22,26 @@ DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 PRICE_THRESHOLD = 100.0
 MW_PER_GW = 1000.0
 
-REQUIRED_SERIES = ("day_ahead", "imbalance", "wind", "total_generation", "demand")
+REQUIRED_SERIES = ("imbalance", "wind", "total_generation", "demand")
+
+# The headline "day-ahead" price is NESO's N2EX day-ahead auction price (series 'n2ex_da'). The Elexon Market Index
+# Price (series 'day_ahead', MID) is drawn on the chart as a second line, and is also the headline for weeks that
+# start before NESO's history does (2021-09-21), so those old weeks can still be rebuilt.
+MID_SERIES = "day_ahead"
+
+
+def day_ahead_source(dates: list[date]) -> str:
+    """Which series is this week's headline day-ahead price: 'n2ex' or (weeks before NESO's history) 'mid'."""
+    return "n2ex" if dates[0] >= N2EX_FIRST_DAY else "mid"
+
 
 # imbalance/wind/total_generation/demand gaps almost always mean a real
 # ingest problem and stay fatal. day_ahead is handled separately below: a
-# day_ahead gap usually means Elexon's MID providers (APXMIDP/N2EXMIDP)
-# genuinely recorded no priced trade for that half-hour -- confirmed live
-# against the real API (both providers report price=0, volume=0 for the
-# missing periods) rather than assumed. Re-fetching that period will never
-# produce data that was never generated, so refusing to render the whole
+# day_ahead gap means the auction/market recorded no price for that half-hour
+# (for the Market Index, both MID providers report price=0, volume=0 for the
+# missing periods -- confirmed live) or, for N2EX, NESO has not published
+# the last hour yet. Re-fetching a period that was never priced will never
+# produce data, so refusing to render the whole
 # week over it is unhelpful. A day_ahead day with SOME periods still
 # computes a real (if partial) average/peak/spread -- build_week()'s
 # per-day loop already derives its period set from what's actually present,
@@ -115,8 +127,13 @@ def build_week(conn: sqlite3.Connection, week_ending: date) -> dict:
     prior_dates = [d - timedelta(days=7) for d in dates]
     trailing_30_dates = [dates[0] - timedelta(days=n) for n in range(1, 31)]
 
+    source = day_ahead_source(dates)
+    headline_series = N2EX_SERIES if source == "n2ex" else MID_SERIES
     loaded = {s: _load_series(conn, s, dates) for s in REQUIRED_SERIES}
+    loaded["day_ahead"] = _load_series(conn, headline_series, dates)
     day_ahead_gaps = _check_completeness(loaded, dates)
+    # The Market Index line only exists when it is not already the headline.
+    market_index = _load_series(conn, MID_SERIES, dates) if source == "n2ex" else {}
 
     day_ahead, imbalance, wind, total_gen, demand = (
         loaded["day_ahead"], loaded["imbalance"], loaded["wind"], loaded["total_generation"], loaded["demand"]
@@ -125,6 +142,7 @@ def build_week(conn: sqlite3.Connection, week_ending: date) -> dict:
     days_out = []
     heatmap = []
     half_hourly_da = []
+    half_hourly_mid = []
     half_hourly_imb = []
     week_periods_above_100 = 0
 
@@ -141,6 +159,9 @@ def build_week(conn: sqlite3.Connection, week_ending: date) -> dict:
                 "sd": sd, "sp": sp, "day_label": DAY_NAMES[d.weekday()],
                 "delta": round(day_ahead[(sd, sp)] - day_mean, 0),
             })
+
+        for sp in sorted(sp for (s, sp) in market_index if s == sd):
+            half_hourly_mid.append({"sd": sd, "sp": sp, "value": market_index[(sd, sp)], "day_label": day_label})
 
         imb_sps = sorted(sp for (s, sp) in imbalance if s == sd)
         for sp in imb_sps:
@@ -179,7 +200,7 @@ def build_week(conn: sqlite3.Connection, week_ending: date) -> dict:
     avg_day_ahead = _week_avg(day_ahead, dates)
     wind_share_week = _week_wind_share(wind, total_gen, dates)
 
-    prior_day_ahead = _load_series(conn, "day_ahead", prior_dates)
+    prior_day_ahead = _load_series(conn, headline_series, prior_dates)
     prior_avg = _week_avg(prior_day_ahead, prior_dates) if len(prior_day_ahead) >= 46 * 7 else None
     avg_pct_change = round(100.0 * (avg_day_ahead - prior_avg) / prior_avg, 1) if prior_avg else None
 
@@ -188,7 +209,7 @@ def build_week(conn: sqlite3.Connection, week_ending: date) -> dict:
     prior_wind_share = _week_wind_share(prior_wind, prior_total_gen, prior_dates) if prior_wind else None
     wind_share_pct_change = round(wind_share_week - prior_wind_share, 0) if (wind_share_week and prior_wind_share) else None
 
-    trailing_da = _load_series(conn, "day_ahead", trailing_30_dates)
+    trailing_da = _load_series(conn, headline_series, trailing_30_dates)
     trailing_by_day: dict[str, list[float]] = {}
     for (sd, _sp), v in trailing_da.items():
         trailing_by_day.setdefault(sd, []).append(v)
@@ -199,7 +220,7 @@ def build_week(conn: sqlite3.Connection, week_ending: date) -> dict:
         "week_ending": week_ending.isoformat(),
         "week_start": dates[0].isoformat(),
         "days": days_out,
-        "half_hourly": {"day_ahead": half_hourly_da, "imbalance": half_hourly_imb},
+        "half_hourly": {"day_ahead": half_hourly_da, "market_index": half_hourly_mid, "imbalance": half_hourly_imb},
         "heatmap": heatmap,
         "kpi": {
             "avg_day_ahead": avg_day_ahead,
@@ -238,4 +259,5 @@ def build_week(conn: sqlite3.Connection, week_ending: date) -> dict:
             "that is effectively the initial run, ahead of later reconciliation."
         ),
         "day_ahead_gaps": day_ahead_gaps,
+        "day_ahead_source": source,
     }

@@ -223,3 +223,33 @@ def test_daily_revenue_by_participant_unknown_service_means_all(tmp_path):
     everything = eac_metrics.daily_revenue_by_participant(conn, START)
     for junk in (None, "", "nonsense", "dc'; DROP TABLE eac_results; --"):
         assert eac_metrics.daily_revenue_by_participant(conn, START, service=junk)["total_revenue_gbp"]             == everything["total_revenue_gbp"]
+
+
+def test_daily_revenue_reports_capacity_and_energy_procured(tmp_path):
+    conn = connect(tmp_path / "test.db")
+    _seed(conn)
+    revenue = eac_metrics.daily_revenue_by_participant(conn, START)
+    by_p = {r["participant"]: r for r in revenue["by_participant"]}
+
+    # Alpha holds 10 + 6 + 4 MW in one 30-min period: 20 MW x 0.5 h = 10 MWh of availability,
+    # averaged over a 24 h day = 10 / 24 MW.
+    assert by_p["Alpha Energy"]["procured_mwh"] == 10.0
+    assert by_p["Alpha Energy"]["avg_mw"] == 10.0 / 24
+    assert by_p["Beta Storage"]["procured_mwh"] == 15.0  # 30 MW x 0.5 h
+    # totals are the sum over participants (55 MW-periods x 0.5 h)
+    assert revenue["total_procured_mwh"] == 27.5
+    assert revenue["total_avg_mw"] == 27.5 / 24
+    assert sum(r["procured_mwh"] for r in revenue["by_participant"]) == revenue["total_procured_mwh"]
+
+
+def test_procured_figures_follow_the_service_filter_and_the_day_length(tmp_path):
+    conn = connect(tmp_path / "test.db")
+    _seed(conn)
+    dc = eac_metrics.daily_revenue_by_participant(conn, START, service="dc")
+    assert dc["total_procured_mwh"] == 8.0  # (10 + 6) MW x 0.5 h
+    # The clocks go back on 25 Oct 2026: a 25-hour day, so the same MWh is a lower average MW.
+    long_day = date(2026, 10, 25)
+    upsert_eac_results(conn, [_row(neso_id=50, sd=long_day, delivery_start="2026-10-25T00:00:00",
+                                   delivery_end="2026-10-25T00:30:00", executed_quantity=50.0)])
+    r = eac_metrics.daily_revenue_by_participant(conn, long_day)
+    assert r["total_procured_mwh"] == 25.0 and r["total_avg_mw"] == 1.0

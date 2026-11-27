@@ -18,6 +18,7 @@ from . import (
     lccc,
     neso_demand_medium,
     neso_embedded,
+    neso_n2ex,
     neso_wind_medium,
     pvlive,
     semo_flows,
@@ -146,18 +147,50 @@ def ingest_day(conn: sqlite3.Connection, d: date) -> None:
         log_fetch(conn, "solar", d, ok=False, note=str(e))
 
 
+def ingest_n2ex(conn: sqlite3.Connection, dates: list[date]) -> None:
+    """NESO's N2EX day-ahead price for `dates`, in ONE request for the whole span (not one per day). Never raises:
+    a NESO outage is logged per date and the weekly report simply retries later (it needs the series, see metrics.py)."""
+    if not dates:
+        return
+    start, end = min(dates), max(dates)
+    try:
+        rows = neso_n2ex.fetch_range(start, end)
+        upsert_prices(conn, rows)
+        have: dict[date, int] = {}
+        for r in rows:
+            have[r.sd] = have.get(r.sd, 0) + 1
+        for d in dates:
+            n = have.get(d, 0)
+            log_fetch(conn, neso_n2ex.SERIES, d, ok=True, note=f"ok ({n} periods)" if n else "no prices published yet")
+    except Exception as e:  # noqa: BLE001
+        for d in dates:
+            log_fetch(conn, neso_n2ex.SERIES, d, ok=False, note=str(e))
+
+
 def ingest_week(conn: sqlite3.Connection, dates: list[date]) -> None:
     for d in dates:
         ingest_day(conn, d)
 
 
-def ingest_week_parallel(db_path: Path | str, dates: list[date], max_workers: int = DEFAULT_MAX_WORKERS) -> None:
+def ingest_week_parallel(
+    db_path: Path | str, dates: list[date], max_workers: int = DEFAULT_MAX_WORKERS, n2ex: bool = True
+) -> None:
     """Same result as ingest_week(), but fetches every date's Elexon series
     concurrently instead of one date at a time -- the dominant cost of
     building a report is 40+ sequential days x 4 series of network
     round-trips, not local computation. Takes a db path rather than an open
     Connection since each worker thread needs its own connection.
+
+    `n2ex` also fetches NESO's N2EX day-ahead price (GB Power Weekly's headline price) -- one extra request for the
+    whole span. The Live Market refresh passes False: it never reads that series.
     """
+    if n2ex:
+        n2ex_conn = connect(db_path)
+        try:
+            ingest_n2ex(n2ex_conn, dates)
+        finally:
+            n2ex_conn.close()
+
     def _one(d: date) -> None:
         worker_conn = connect(db_path)
         try:
