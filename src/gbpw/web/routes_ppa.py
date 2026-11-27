@@ -12,16 +12,21 @@ current.
 
 from __future__ import annotations
 
+import logging
 import sqlite3
-from datetime import date, timedelta
+import time
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse
 
-from .. import desnz_metrics, ppa_metrics
+from ..storage import latest_fetch_ts
+from . import ppa_cache
 from .assets import make_templates
 from .deps import get_db
+
+logger = logging.getLogger("gbpw.web.routes_ppa")
+SLOW_RENDER_SECONDS = 1.5
 
 router = APIRouter()
 
@@ -29,77 +34,24 @@ TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 templates = make_templates(TEMPLATES_DIR)
 templates.env.filters["commas"] = lambda v, decimals=0: f"{v:,.{decimals}f}" if v is not None else "—"
 
-# Longer, calendar-shaped buckets suit a capture-rate view better than
-# BESS Analytics' 7/30/90-day window -- capture price is normally
-# discussed monthly/annually, not as a short trailing window. A safely-
-# early anchor date stands in for "all-time" rather than querying for the
-# real earliest date first; the range query below simply returns nothing
-# for dates before whatever's actually been ingested.
-EARLIEST_POSSIBLE = date(2000, 1, 1)
-WINDOWS = {"ytd": "Year to date", "12m": "Last 12 months", "3y": "Last 3 years", "all": "All-time"}
-DEFAULT_WINDOW = "12m"
-
-
-def _is_year(window: str) -> bool:
-    return len(window) == 4 and window.isdigit()
-
-
-def _window_dates(window: str, today: date) -> tuple[date, date]:
-    if _is_year(window):
-        year = int(window)
-        return date(year, 1, 1), min(date(year, 12, 31), today)
-    if window == "ytd":
-        return date(today.year, 1, 1), today
-    if window == "3y":
-        return today - timedelta(days=3 * 365), today
-    if window == "all":
-        return EARLIEST_POSSIBLE, today
-    return today - timedelta(days=365), today  # "12m" and any unrecognized value
-
 
 @router.get("/ppa", response_class=HTMLResponse)
-def ppa_page(request: Request, window: str = DEFAULT_WINDOW, db: sqlite3.Connection = Depends(get_db)):
-    years = ppa_metrics.available_years(db)
-    valid_windows = set(WINDOWS) | {str(y) for y in years}
-    window = window if window in valid_windows else DEFAULT_WINDOW
-    today = date.today()
-    start, end = _window_dates(window, today)
+def ppa_page(request: Request, window: str = ppa_cache.DEFAULT_WINDOW, db: sqlite3.Connection = Depends(get_db)):
+    started = time.perf_counter()
+    last_updated = latest_fetch_ts(db) or ""
+    freshness_ms = (time.perf_counter() - started) * 1000
 
-    wind = ppa_metrics.capture_price(db, "wind", start, end)
-    solar = ppa_metrics.capture_price(db, "solar", start, end)
-    curtailment = ppa_metrics.curtailment_risk(db, start, end)
-
-    wind_by_month = ppa_metrics.capture_price_by_month(db, "wind", start, end)
-    solar_by_month = ppa_metrics.capture_price_by_month(db, "solar", start, end)
-
-    # CfD benchmark is window-independent (a fixed historical register of
-    # completed auctions, not something the date-range picker filters) --
-    # same treatment as the IMRP capture-price comparison already on this
-    # page not being scoped to a "window" either.
-    cfd_wind = ppa_metrics.cfd_benchmark(db, "wind")
-    cfd_solar = ppa_metrics.cfd_benchmark(db, "solar")
-
-    chart_data = ppa_metrics.capture_rate_chart_data(wind_by_month, solar_by_month)
-
-    # Also window-independent (like the CfD benchmark above) -- a
-    # 14-year outturn history + a 2050-year scenario band isn't
-    # something the short-window picker above should filter.
-    long_term = desnz_metrics.long_term_outlook(db)
-
-    context = {
-        "request": request,
-        "active_nav": "ppa",
-        "window": window,
-        "windows": WINDOWS,
-        "years": years,
-        "start": start,
-        "end": end,
-        "wind": wind,
-        "solar": solar,
-        "curtailment": curtailment,
-        "chart_data": chart_data,
-        "cfd_wind": cfd_wind,
-        "cfd_solar": cfd_solar,
-        "long_term": long_term,
-    }
-    return templates.TemplateResponse(request, "ppa_tools.html", context)
+    # The expensive part (capture-price joins, charts' data) is shared between visitors and rebuilt only when new
+    # data lands -- see ppa_cache.py. Only the per-request bits are added here.
+    data, from_cache = ppa_cache.get_page_data(db, last_updated, window)
+    data_ms = (time.perf_counter() - started) * 1000 - freshness_ms
+    response = templates.TemplateResponse(request, "ppa_tools.html", {"request": request, "active_nav": "ppa", **data})
+    total_ms = (time.perf_counter() - started) * 1000
+    response.headers["Server-Timing"] = (
+        f"fresh;dur={freshness_ms:.0f}, data;dur={data_ms:.0f};desc={'cache' if from_cache else 'built'}, "
+        f"render;dur={total_ms - freshness_ms - data_ms:.0f}"
+    )
+    if total_ms > SLOW_RENDER_SECONDS * 1000:
+        logger.warning("/ppa slow: %.0f ms (fresh %.0f, data %.0f %s)", total_ms, freshness_ms, data_ms,
+                       "cache" if from_cache else "built")
+    return response

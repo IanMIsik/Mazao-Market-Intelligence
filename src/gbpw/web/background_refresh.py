@@ -43,7 +43,7 @@ from ..ingest import (
 from ..metrics import IncompleteWeekError
 from ..settlement import london_today, most_recent_sunday, periods_in_date
 from ..storage import connect, get_report, prune_fetch_log, prune_superseded_runs
-from . import alerts, bess_cache
+from . import alerts, bess_cache, ppa_cache
 
 logger = logging.getLogger("gbpw.web.background_refresh")
 
@@ -321,9 +321,10 @@ def start_background_refresh(db_path: Path, interval_seconds: int = DEFAULT_INTE
             except Exception:  # noqa: BLE001 -- a bad refresh cycle must not kill the loop
                 logger.exception("background refresh cycle failed, will retry next interval")
             else:
-                # New data has landed: build the BESS page's default view now, so no visitor waits for it.
+                # New data has landed: build the BESS and PPA pages' default views now, so no visitor waits for it.
                 # (Outside the ingest lock; warm() never raises.)
                 bess_cache.warm(db_path)
+                ppa_cache.warm(db_path)
             if stop.wait(interval_seconds):
                 break
 

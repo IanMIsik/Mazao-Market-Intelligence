@@ -35,10 +35,11 @@ GENERATION_SERIES = {"wind": "wind", "solar": "solar"}
 CURTAILMENT_SERIES = "wind_curtailed_mw"
 
 
-def _capture_and_baseload(rows: list[tuple[float, float]]) -> tuple[float | None, float | None]:
-    """rows is [(generation_mw, price), ...] for the exact (sd, sp)
-    periods where both the generation and price series have data.
-    Returns (capture_price, baseload_price).
+def _capture_and_baseload(n: int, sum_price: float, sum_mw: float, sum_mw_price: float) -> tuple[float | None, float | None]:
+    """From the running sums over the exact (sd, sp) periods where both the
+    generation and price series have data -- n periods, sum of price, sum of
+    generation_mw, sum of generation_mw * price -- returns (capture_price,
+    baseload_price).
 
     Baseload is deliberately the plain average price over this SAME row
     set -- not a separately-scoped query over every period the price
@@ -51,15 +52,36 @@ def _capture_and_baseload(rows: list[tuple[float, float]]) -> tuple[float | None
     baseload pulled from a mix including 2020s-inflated prices, yielding
     a meaningless >140% "capture rate"). Restricting baseload to the same
     joined rows fixes that regardless of how complete either series is.
+
+    Takes sums rather than rows because the database adds them up (see
+    _monthly_sums): an all-time window is ~180k joined periods per
+    technology, and pulling those into Python made /ppa?window=all take
+    16 s on the AWS instance.
     """
-    if not rows:
+    if not n:
         return None, None
-    baseload = sum(price for _, price in rows) / len(rows)
-    total_mwh = sum(mw for mw, _ in rows) * SETTLEMENT_HOURS
+    baseload = sum_price / n
+    total_mwh = sum_mw * SETTLEMENT_HOURS
     if not total_mwh:
         return None, baseload
-    weighted_revenue = sum(mw * price for mw, price in rows) * SETTLEMENT_HOURS
+    weighted_revenue = sum_mw_price * SETTLEMENT_HOURS
     return weighted_revenue / total_mwh, baseload
+
+
+def _monthly_sums(conn: sqlite3.Connection, gen_series: str, start: date, end: date) -> list[tuple]:
+    """One row per calendar month: (month, n periods, sum price, sum generation, sum generation*price), over the
+    periods where generation and IMRP both exist. Every figure on the page is built from these."""
+    return conn.execute(
+        """
+        SELECT substr(g.sd, 1, 7) AS month, COUNT(*), SUM(p.value), SUM(g.value), SUM(g.value * p.value)
+        FROM prices g
+        JOIN prices p ON p.series = ? AND p.run = 'NA' AND p.sd = g.sd AND p.sp = g.sp
+        WHERE g.series = ? AND g.run = 'NA' AND g.sd >= ? AND g.sd <= ?
+        GROUP BY month
+        ORDER BY month
+        """,
+        (PRICE_SERIES, gen_series, start.isoformat(), end.isoformat()),
+    ).fetchall()
 
 
 def _validate_technology(technology: str) -> str:
@@ -68,26 +90,13 @@ def _validate_technology(technology: str) -> str:
     return GENERATION_SERIES[technology]
 
 
-def capture_price(conn: sqlite3.Connection, technology: str, start: date, end: date) -> dict:
-    """Capture price/rate for one technology over [start, end] (inclusive).
-    `technology` is "wind" or "solar" -- the two series with a real,
-    metered generation volume comparable against IMRP (itself LCCC's own
-    Intermittent -- wind/solar -- reference price, so there's no third
-    technology this comparison would even apply to).
-    """
-    gen_series = _validate_technology(technology)
-
-    rows = conn.execute(
-        """
-        SELECT g.value, p.value
-        FROM prices g
-        JOIN prices p ON p.series = ? AND p.run = 'NA' AND p.sd = g.sd AND p.sp = g.sp
-        WHERE g.series = ? AND g.run = 'NA' AND g.sd >= ? AND g.sd <= ?
-        """,
-        (PRICE_SERIES, gen_series, start.isoformat(), end.isoformat()),
-    ).fetchall()
-    total_generation_mwh = sum(mw for mw, _ in rows) * SETTLEMENT_HOURS
-    capture, baseload = _capture_and_baseload(rows)
+def _overall(technology: str, start: date, end: date, monthly: list[tuple]) -> dict:
+    n = sum(m[1] for m in monthly)
+    sum_price = sum(m[2] for m in monthly)
+    sum_mw = sum(m[3] for m in monthly)
+    sum_mw_price = sum(m[4] for m in monthly)
+    total_generation_mwh = sum_mw * SETTLEMENT_HOURS
+    capture, baseload = _capture_and_baseload(n, sum_price, sum_mw, sum_mw_price)
 
     rate = capture / baseload * 100 if capture is not None and baseload else None
     return {
@@ -101,35 +110,13 @@ def capture_price(conn: sqlite3.Connection, technology: str, start: date, end: d
     }
 
 
-def capture_price_by_month(conn: sqlite3.Connection, technology: str, start: date, end: date) -> list[dict]:
-    """Same figures as capture_price(), bucketed by calendar month --
-    backs the PPA Tools page's capture-rate trend chart (charts_ppa.py).
-    A month with no generation for this technology is simply omitted, not
-    shown as a fabricated 0%.
-    """
-    gen_series = _validate_technology(technology)
-
-    gen_rows = conn.execute(
-        """
-        SELECT substr(g.sd, 1, 7) AS month, g.value, p.value
-        FROM prices g
-        JOIN prices p ON p.series = ? AND p.run = 'NA' AND p.sd = g.sd AND p.sp = g.sp
-        WHERE g.series = ? AND g.run = 'NA' AND g.sd >= ? AND g.sd <= ?
-        ORDER BY month
-        """,
-        (PRICE_SERIES, gen_series, start.isoformat(), end.isoformat()),
-    ).fetchall()
-
-    by_month: dict[str, list[tuple[float, float]]] = {}
-    for month, mw, price in gen_rows:
-        by_month.setdefault(month, []).append((mw, price))
-
+def _by_month(monthly: list[tuple]) -> list[dict]:
     out = []
-    for month in sorted(by_month):
-        # Same fix as capture_price(): baseload comes from this month's own
+    for month, n, sum_price, sum_mw, sum_mw_price in monthly:
+        # Same fix as the overall figure: baseload comes from this month's own
         # joined rows, not a separate query over every IMRP period in the
         # month regardless of whether this technology has data for all of it.
-        capture, baseload = _capture_and_baseload(by_month[month])
+        capture, baseload = _capture_and_baseload(n, sum_price, sum_mw, sum_mw_price)
         rate = capture / baseload * 100 if capture is not None and baseload else None
         out.append({
             "month": month,
@@ -138,6 +125,31 @@ def capture_price_by_month(conn: sqlite3.Connection, technology: str, start: dat
             "capture_rate_pct": round(rate, 1) if rate is not None else None,
         })
     return out
+
+
+def capture_price(conn: sqlite3.Connection, technology: str, start: date, end: date) -> dict:
+    """Capture price/rate for one technology over [start, end] (inclusive).
+    `technology` is "wind" or "solar" -- the two series with a real,
+    metered generation volume comparable against IMRP (itself LCCC's own
+    Intermittent -- wind/solar -- reference price, so there's no third
+    technology this comparison would even apply to).
+    """
+    return _overall(technology, start, end, _monthly_sums(conn, _validate_technology(technology), start, end))
+
+
+def capture_price_by_month(conn: sqlite3.Connection, technology: str, start: date, end: date) -> list[dict]:
+    """Same figures as capture_price(), bucketed by calendar month --
+    backs the PPA Tools page's capture-rate trend chart. A month with no
+    generation for this technology is simply omitted, not shown as a
+    fabricated 0%.
+    """
+    return _by_month(_monthly_sums(conn, _validate_technology(technology), start, end))
+
+
+def capture_price_and_by_month(conn: sqlite3.Connection, technology: str, start: date, end: date) -> tuple[dict, list[dict]]:
+    """capture_price() and capture_price_by_month() from a single pass over the data -- the page needs both."""
+    monthly = _monthly_sums(conn, _validate_technology(technology), start, end)
+    return _overall(technology, start, end, monthly), _by_month(monthly)
 
 
 def _month_range(sparse_months: list[str]) -> list[str]:

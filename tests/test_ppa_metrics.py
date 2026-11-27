@@ -261,3 +261,42 @@ def test_cfd_benchmark_sorts_rounds_numerically_not_alphabetically(tmp_path):
 
     # alphabetically "AR1" < "AR10" < "AR2" -- must not sort that way
     assert [r["auction"] for r in result] == ["AR1", "AR2", "AR10"]
+
+
+def test_capture_price_and_by_month_matches_the_two_separate_calls(tmp_path):
+    # The page calls the combined function (one pass over the data); it must give exactly what the two
+    # standalone functions give, including a month where solar has data for only some periods.
+    conn = connect(tmp_path / "test.db")
+    rows = []
+    for day, month_price in ((date(2026, 1, 5), 80.0), (date(2026, 2, 5), 40.0), (date(2026, 2, 6), 60.0)):
+        for sp in range(1, 5):
+            rows += [PriceRow("imrp", day, sp, NA_RUN, month_price + sp), PriceRow("wind", day, sp, NA_RUN, 100.0 * sp)]
+    rows.append(PriceRow("imrp", date(2026, 3, 1), 1, NA_RUN, 500.0))  # a price period with no generation at all
+    upsert_prices(conn, rows)
+    start, end = date(2026, 1, 1), date(2026, 3, 31)
+
+    overall, monthly = ppa_metrics.capture_price_and_by_month(conn, "wind", start, end)
+    assert overall == ppa_metrics.capture_price(conn, "wind", start, end)
+    assert monthly == ppa_metrics.capture_price_by_month(conn, "wind", start, end)
+    assert [m["month"] for m in monthly] == ["2026-01", "2026-02"]
+    # and a technology with no data at all still returns the empty shapes
+    solar_overall, solar_monthly = ppa_metrics.capture_price_and_by_month(conn, "solar", start, end)
+    assert solar_monthly == [] and solar_overall["capture_price_gbp_mwh"] is None and solar_overall["total_generation_mwh"] == 0.0
+
+
+def test_capture_price_overall_equals_volume_weighted_average_of_all_months(tmp_path):
+    # Overall figures are now built by adding up per-month sums; check against a straightforward calculation.
+    conn = connect(tmp_path / "test.db")
+    rows, pairs = [], []
+    for i, day in enumerate((date(2026, 1, 3), date(2026, 2, 3), date(2026, 3, 3))):
+        for sp in range(1, 4):
+            price, mw = 30.0 + 7 * i + 3 * sp, 50.0 * (sp + i)
+            rows += [PriceRow("imrp", day, sp, NA_RUN, price), PriceRow("solar", day, sp, NA_RUN, mw)]
+            pairs.append((mw, price))
+    upsert_prices(conn, rows)
+    result = ppa_metrics.capture_price(conn, "solar", date(2026, 1, 1), date(2026, 3, 31))
+    expected_capture = sum(m * p for m, p in pairs) / sum(m for m, _ in pairs)
+    expected_baseload = sum(p for _, p in pairs) / len(pairs)
+    assert result["capture_price_gbp_mwh"] == round(expected_capture, 2)
+    assert result["baseload_price_gbp_mwh"] == round(expected_baseload, 2)
+    assert result["total_generation_mwh"] == round(sum(m for m, _ in pairs) * 0.5, 1)

@@ -566,3 +566,84 @@ def test_bess_simultaneous_first_views_build_only_once(tmp_path, monkeypatch):
     [t.join() for t in threads]
     assert results == [200] * 4
     assert len(calls) == 1
+
+
+# ---- PPA page cache (web/ppa_cache.py) --------------------------------------------------------------------------
+
+from gbpw.web import ppa_cache  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _fresh_ppa_cache():
+    ppa_cache.clear()
+    yield
+    ppa_cache.clear()
+
+
+def _seed_ppa(conn, mw=1000.0):
+    d = date.today() - timedelta(days=10)
+    upsert_prices(conn, [
+        PriceRow("imrp", d, 1, "NA", 100.0), PriceRow("imrp", d, 2, "NA", 50.0),
+        PriceRow("wind", d, 1, "NA", mw), PriceRow("wind", d, 2, "NA", 0.0),
+    ])
+
+
+def test_ppa_page_shows_capture_price_and_caches_the_second_view(tmp_path):
+    conn = connect(tmp_path / "test.db")
+    _seed_ppa(conn)
+    _log_fetch(conn, "2026-11-27T10:00:00+00:00")
+    client = _client(tmp_path / "test.db")
+    first = client.get("/ppa")
+    assert first.status_code == 200
+    assert "£100.00/MWh captured" in first.text and "133.3%" in first.text  # the figures from ppa_metrics' own example
+    second = client.get("/ppa")
+    assert (_data_source(first), _data_source(second)) == ("built", "cache")
+    assert first.text == second.text
+
+
+def test_ppa_window_all_and_unknown_windows(tmp_path):
+    conn = connect(tmp_path / "test.db")
+    _seed_ppa(conn)
+    _log_fetch(conn, "2026-11-27T10:00:00+00:00")
+    client = _client(tmp_path / "test.db")
+    assert client.get("/ppa?window=all").status_code == 200
+    # a made-up window renders the default view and shares its cache entry
+    default = client.get("/ppa")
+    junk = client.get("/ppa?window=nonsense")
+    assert junk.status_code == 200 and _data_source(junk) == "cache"
+    assert junk.text == default.text
+
+
+def test_ppa_cache_replaced_when_new_data_lands_and_never_used_without_fetch_log(tmp_path):
+    conn = connect(tmp_path / "test.db")
+    _seed_ppa(conn, mw=1000.0)
+    client = _client(tmp_path / "test.db")
+    assert _data_source(client.get("/ppa")) == "built"
+    assert _data_source(client.get("/ppa")) == "built"  # no fetch_log row -> no freshness signal -> no caching
+    assert ppa_cache.stats()["entries"] == 0
+
+    _log_fetch(conn, "2026-11-27T10:00:00+00:00")
+    assert _data_source(client.get("/ppa")) == "built"
+    d = date.today() - timedelta(days=10)
+    upsert_prices(conn, [PriceRow("wind", d, 2, "NA", 1000.0)])  # now generates in the cheap period too
+    _log_fetch(conn, "2026-11-27T10:05:00+00:00")
+    r = client.get("/ppa")
+    assert _data_source(r) == "built"
+    assert "£100.00/MWh captured" not in r.text and "£75.00/MWh captured" in r.text
+
+
+def test_ppa_warm_prebuilds_the_default_view_and_never_raises(tmp_path, monkeypatch):
+    conn = connect(tmp_path / "test.db")
+    _seed_ppa(conn)
+    _log_fetch(conn, "2026-11-27T10:00:00+00:00")
+    conn.close()
+    ppa_cache.warm(tmp_path / "test.db")
+    client = _client(tmp_path / "test.db")
+    assert _data_source(client.get("/ppa")) == "cache"
+    assert _data_source(client.get("/ppa?window=3y")) == "built"
+
+    def boom(*a, **k):
+        raise RuntimeError("database exploded")
+    monkeypatch.setattr(ppa_cache, "build_page_data", boom)
+    ppa_cache.clear()
+    ppa_cache.warm(tmp_path / "test.db")  # must not propagate into the refresh loop

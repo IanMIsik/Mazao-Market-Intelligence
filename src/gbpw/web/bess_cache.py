@@ -20,15 +20,14 @@ from __future__ import annotations
 
 import logging
 import sqlite3
-import threading
 import time
-from collections import OrderedDict
 from datetime import date, timedelta
 from pathlib import Path
 
 from .. import bm_metrics, eac_metrics
 from ..storage import connect, latest_fetch_ts
 from . import charts_bess
+from .page_cache import PageCache
 
 logger = logging.getLogger("gbpw.web.bess_cache")
 
@@ -36,12 +35,7 @@ MAX_ENTRIES = 12
 DEFAULT_WINDOW = 7
 DEFAULT_AUCTION_DAY = "today"
 
-_cache: OrderedDict[tuple, dict] = OrderedDict()
-# One build at a time. Two visitors arriving together after a refresh would otherwise both run the same ~3 s of
-# queries on a small server; the second now waits and then simply finds the first one's result.
-_build_lock = threading.Lock()
-_lock = threading.Lock()  # guards the dict and counters only; never held while building
-_stats = {"hits": 0, "misses": 0}
+_cache = PageCache(MAX_ENTRIES)
 
 
 def latest_settled_date(db: sqlite3.Connection) -> date | None:
@@ -145,42 +139,16 @@ def get_page_data(db: sqlite3.Connection, last_updated: str, window: int, auctio
     auction_day = normalise_auction_day(auction_day)
     if not last_updated:  # nothing tells us when the data last changed, so we cannot know a cached copy is current
         return build_page_data(db, window, auction_day), False
-
     key = (_db_identity(db), last_updated, window, auction_day, date.today())
-
-    def lookup() -> dict | None:
-        with _lock:
-            hit = _cache.get(key)
-            if hit is not None:
-                _cache.move_to_end(key)
-                _stats["hits"] += 1
-            return hit
-
-    hit = lookup()  # the common case never queues behind someone else's build
-    if hit is not None:
-        return hit, True
-    with _build_lock:
-        hit = lookup()  # whoever held the build lock may just have built exactly this entry
-        if hit is not None:
-            return hit, True
-        data = build_page_data(db, window, auction_day)
-        with _lock:
-            _stats["misses"] += 1
-            _cache[key] = data
-            while len(_cache) > MAX_ENTRIES:
-                _cache.popitem(last=False)
-        return data, False
+    return _cache.get_or_build(key, lambda: build_page_data(db, window, auction_day))
 
 
 def clear() -> None:
-    with _lock:
-        _cache.clear()
-        _stats["hits"] = _stats["misses"] = 0
+    _cache.clear()
 
 
 def stats() -> dict:
-    with _lock:
-        return {"entries": len(_cache), **_stats}
+    return _cache.stats()
 
 
 def warm(db_path: Path) -> None:
