@@ -42,8 +42,8 @@ from ..ingest import (
 )
 from ..metrics import IncompleteWeekError
 from ..settlement import london_today, most_recent_sunday, periods_in_date
-from ..storage import connect, get_report, prune_superseded_runs
-from . import alerts
+from ..storage import connect, get_report, prune_fetch_log, prune_superseded_runs
+from . import alerts, bess_cache
 
 logger = logging.getLogger("gbpw.web.background_refresh")
 
@@ -187,6 +187,8 @@ def _refresh_body(db_path: Path) -> None:
         # Recent days only -- cheap, since earlier cycles already pruned
         # everything older (`gbpw prune-forecasts` does the one-off backlog).
         prune_superseded_runs(conn, sd_from=today - timedelta(days=TRAILING_WINDOW_DAYS))
+        # And the audit log: it is append-only, so without this it grows by thousands of rows a day.
+        prune_fetch_log(conn)
     finally:
         conn.close()
     logger.info(
@@ -318,6 +320,10 @@ def start_background_refresh(db_path: Path, interval_seconds: int = DEFAULT_INTE
                 _refresh_once(db_path)
             except Exception:  # noqa: BLE001 -- a bad refresh cycle must not kill the loop
                 logger.exception("background refresh cycle failed, will retry next interval")
+            else:
+                # New data has landed: build the BESS page's default view now, so no visitor waits for it.
+                # (Outside the ingest lock; warm() never raises.)
+                bess_cache.warm(db_path)
             if stop.wait(interval_seconds):
                 break
 

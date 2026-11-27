@@ -59,11 +59,13 @@ so the primary key still applies uniformly.
 
 from __future__ import annotations
 
+import contextvars
 import sqlite3
 import threading
 from collections.abc import Iterable
+from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parents[2] / "data" / "gbpw.db"
@@ -88,6 +90,11 @@ CREATE TABLE IF NOT EXISTS fetch_log (
     note    TEXT,
     ts      TEXT NOT NULL
 );
+-- latest_fetch_ts() = MAX(ts) runs on every Live Market view and on every 20-second status poll from every open tab.
+-- Without this index that is a scan of the whole (append-only) table each time: ~180 ms with 1.5M rows on a fast PC,
+-- but ~11 s on the AWS instance (measured 2026-11-27: 920k rows scattered through a 3 GB file on a slow disk), which
+-- is what made /live, /live/status, /bess and /forecasts take 11 s or more.
+CREATE INDEX IF NOT EXISTS idx_fetch_log_ts ON fetch_log(ts);
 
 CREATE TABLE IF NOT EXISTS reports (
     week_ending  TEXT PRIMARY KEY,
@@ -743,6 +750,24 @@ def latest_fetch_ts(conn: sqlite3.Connection) -> str | None:
     return row[0] if row else None
 
 
+FETCH_LOG_KEEP_DAYS = 30
+
+
+def prune_fetch_log(conn: sqlite3.Connection, keep_days: int = FETCH_LOG_KEEP_DAYS, batch: int = 20_000,
+                    now: datetime | None = None) -> int:
+    """Delete fetch_log rows older than `keep_days`, at most `batch` per call so one refresh cycle never holds the
+    write lock for long (a large backlog clears over several cycles). Returns how many were deleted.
+
+    fetch_log is only an audit trail plus the "did a refresh just land" timestamp; it used to grow without limit
+    (one row per series per day-in-window per 5-minute cycle). Nothing reads it beyond the latest rows per series."""
+    cutoff = ((now or datetime.now(timezone.utc)) - timedelta(days=keep_days)).isoformat()
+    cur = conn.execute(
+        "DELETE FROM fetch_log WHERE rowid IN (SELECT rowid FROM fetch_log WHERE ts < ? LIMIT ?)", (cutoff, batch)
+    )
+    conn.commit()
+    return cur.rowcount
+
+
 def log_fetch(conn: sqlite3.Connection, series: str, sd: date, ok: bool, note: str = "") -> None:
     conn.execute(
         "INSERT INTO fetch_log (series, sd, ok, note, ts) VALUES (?, ?, ?, ?, ?)",
@@ -774,6 +799,22 @@ def distinct_periods(conn: sqlite3.Connection, series: str, sd: date) -> int:
     ).fetchone()[0]
 
 
+# The Live Market page asks for the same series many times in one render (106 loads for 32 distinct series: each
+# interconnector's actual is read 5 times, solar and wind curtailment 6). Inside `series_memo()` a repeat read is
+# answered from memory, so a page render reads each series once. Scoped to the block (a context variable), never
+# shared between requests, so nothing can go stale.
+_SERIES_MEMO: contextvars.ContextVar[dict | None] = contextvars.ContextVar("series_memo", default=None)
+
+
+@contextmanager
+def series_memo():
+    token = _SERIES_MEMO.set({})
+    try:
+        yield
+    finally:
+        _SERIES_MEMO.reset(token)
+
+
 def series_for_week(
     conn: sqlite3.Connection, series: str, week_dates: list[date], run: str | None = None
 ) -> dict[tuple[str, int], float]:
@@ -784,6 +825,10 @@ def series_for_week(
     one row per period (see module docstring) so this is also a no-op, but
     the query is written to do the right thing if that ever changes.
     """
+    memo = _SERIES_MEMO.get()
+    key = (series, tuple(d.isoformat() for d in week_dates), run)
+    if memo is not None and key in memo:
+        return dict(memo[key])  # a copy: callers are free to modify what they get back
     out: dict[tuple[str, int], float] = {}
     for d in week_dates:
         sd = d.isoformat()
@@ -800,6 +845,8 @@ def series_for_week(
         ).fetchall()
         for sp, value in rows:
             out[(sd, sp)] = value
+    if memo is not None:
+        memo[key] = dict(out)
     return out
 
 

@@ -420,3 +420,149 @@ def test_live_market_day_picker_invalid_value_falls_back_to_today(tmp_path, monk
         r = client.get(f"/live?day={bad_day}")
         assert r.status_code == 200
         assert "30.00" in r.text  # still today's chart data, not an error or blank page
+
+
+def test_live_page_reports_where_its_time_went(tmp_path, monkeypatch):
+    """Server-Timing lets a slow /live be diagnosed from the browser's network panel."""
+    _patch_today(monkeypatch)
+    conn = connect(tmp_path / "test.db")
+    upsert_prices(conn, [PriceRow("demand", _TODAY, 1, "NA", 30000.0), PriceRow("demand_forecast", _TODAY, 1, "NA", 31000.0)])
+    conn.close()
+    client = _client(tmp_path / "test.db")
+    r = client.get("/live")
+    assert r.status_code == 200
+    timing = r.headers["server-timing"]
+    assert all(part in timing for part in ("fresh;dur=", "data;dur=", "render;dur="))
+    # A conditional request still short-circuits before any of the work, and so carries no timing header.
+    r2 = client.get("/live", headers={"If-None-Match": r.headers["etag"]})
+    assert r2.status_code == 304 and "server-timing" not in r2.headers
+
+
+# ---- BESS page cache (web/bess_cache.py) ------------------------------------------------------------------------
+
+from gbpw.web import bess_cache  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _fresh_bess_cache():
+    bess_cache.clear()
+    yield
+    bess_cache.clear()
+
+
+def _log_fetch(conn, ts):
+    conn.execute("INSERT INTO fetch_log (series, sd, ok, note, ts) VALUES ('eac', '2026-09-08', 1, '', ?)", (ts,))
+    conn.commit()
+
+
+def _data_source(response):
+    """'cache' or 'built', from the Server-Timing header the page sends."""
+    return "cache" if "desc=cache" in response.headers["server-timing"] else "built"
+
+
+def _today_row(neso_id, participant, unit):
+    today = date.today()
+    return _eac_row(neso_id=neso_id, auction_unit=unit, participant=participant, sd=today,
+                    delivery_start=f"{today.isoformat()}T00:00:00", delivery_end=f"{today.isoformat()}T00:30:00")
+
+
+def test_bess_second_view_is_served_from_cache_and_identical(tmp_path):
+    conn = connect(tmp_path / "test.db")
+    upsert_eac_results(conn, [_today_row(1, "Alpha Energy", "AUNIT01")])
+    _log_fetch(conn, "2026-11-27T10:00:00+00:00")
+    client = _client(tmp_path / "test.db")
+
+    first = client.get("/bess")
+    second = client.get("/bess")
+    assert (_data_source(first), _data_source(second)) == ("built", "cache")
+    assert first.text == second.text
+    # a different window is its own entry, not a wrong hit
+    assert _data_source(client.get("/bess?window=30")) == "built"
+    assert _data_source(client.get("/bess?window=30")) == "cache"
+
+
+def test_bess_cache_is_replaced_when_new_data_lands(tmp_path):
+    conn = connect(tmp_path / "test.db")
+    upsert_eac_results(conn, [_today_row(1, "Alpha Energy", "AUNIT01")])
+    _log_fetch(conn, "2026-11-27T10:00:00+00:00")
+    client = _client(tmp_path / "test.db")
+    assert "Beta Storage" not in client.get("/bess").text
+
+    # A refresh lands new EAC rows and logs a fetch: the very next view must show them.
+    upsert_eac_results(conn, [_today_row(2, "Beta Storage", "AUNIT02")])
+    _log_fetch(conn, "2026-11-27T10:05:00+00:00")
+    r = client.get("/bess")
+    assert _data_source(r) == "built"
+    assert "Beta Storage" in r.text
+
+
+def test_bess_without_any_fetch_log_is_never_cached(tmp_path):
+    # No freshness signal -> no way to know a cached copy is still current, so it must not be used.
+    conn = connect(tmp_path / "test.db")
+    upsert_eac_results(conn, [_today_row(1, "Alpha Energy", "AUNIT01")])
+    client = _client(tmp_path / "test.db")
+    assert _data_source(client.get("/bess")) == "built"
+    upsert_eac_results(conn, [_today_row(2, "Beta Storage", "AUNIT02")])
+    r = client.get("/bess")
+    assert _data_source(r) == "built" and "Beta Storage" in r.text
+    assert bess_cache.stats()["entries"] == 0
+
+
+def test_bess_cache_does_not_leak_between_databases(tmp_path):
+    for name, participant in (("a.db", "Alpha Energy"), ("b.db", "Beta Storage")):
+        conn = connect(tmp_path / name)
+        upsert_eac_results(conn, [_today_row(1, participant, "AUNIT01")])
+        _log_fetch(conn, "2026-11-27T10:00:00+00:00")  # identical timestamp in both
+        conn.close()
+    a = _client(tmp_path / "a.db").get("/bess")
+    b = _client(tmp_path / "b.db").get("/bess")
+    assert "Alpha Energy" in a.text and "Beta Storage" not in a.text
+    assert "Beta Storage" in b.text and "Alpha Energy" not in b.text
+    assert _data_source(b) == "built"
+
+
+def test_bess_warm_builds_the_default_view_before_anyone_asks(tmp_path):
+    conn = connect(tmp_path / "test.db")
+    upsert_eac_results(conn, [_today_row(1, "Alpha Energy", "AUNIT01")])
+    _log_fetch(conn, "2026-11-27T10:00:00+00:00")
+    conn.close()
+    bess_cache.warm(tmp_path / "test.db")
+    client = _client(tmp_path / "test.db")
+    assert _data_source(client.get("/bess")) == "cache"                       # the default URL
+    assert _data_source(client.get("/bess?window=7&auction_day=today")) == "cache"
+    assert _data_source(client.get("/bess?window=30")) == "built"             # only the default view is pre-built
+
+
+def test_bess_warm_never_raises(tmp_path, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("database exploded")
+    monkeypatch.setattr(bess_cache, "build_page_data", boom)
+    conn = connect(tmp_path / "test.db")
+    _log_fetch(conn, "2026-11-27T10:00:00+00:00")
+    conn.close()
+    bess_cache.warm(tmp_path / "test.db")  # must not propagate into the refresh loop
+
+
+def test_bess_simultaneous_first_views_build_only_once(tmp_path, monkeypatch):
+    import threading
+    import time as _time
+
+    conn = connect(tmp_path / "test.db")
+    upsert_eac_results(conn, [_today_row(1, "Alpha Energy", "AUNIT01")])
+    _log_fetch(conn, "2026-11-27T10:00:00+00:00")
+    conn.close()
+    real, calls = bess_cache.build_page_data, []
+
+    def slow_build(db, window, auction_day):
+        calls.append(1)
+        _time.sleep(0.3)
+        return real(db, window, auction_day)
+
+    monkeypatch.setattr(bess_cache, "build_page_data", slow_build)
+    client = _client(tmp_path / "test.db")
+    results = []
+    threads = [threading.Thread(target=lambda: results.append(client.get("/bess").status_code)) for _ in range(4)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert results == [200] * 4
+    assert len(calls) == 1

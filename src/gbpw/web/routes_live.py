@@ -42,7 +42,9 @@ separate historical code path.
 
 from __future__ import annotations
 
+import logging
 import sqlite3
+import time
 from datetime import timedelta
 from pathlib import Path
 
@@ -55,12 +57,14 @@ from .. import live_market_metrics as lmm
 from .. import power_flow_metrics as pfm
 from ..ingest.elexon import INTERCONNECTORS
 from ..settlement import london_today
-from ..storage import latest_fetch_ts
+from ..storage import latest_fetch_ts, series_memo
 from .assets import make_templates
 from . import charts_generation, charts_live, http_cache
 from .deps import get_db
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
+SLOW_RENDER_SECONDS = 1.5   # log a warning when building the page takes longer than this
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 templates = make_templates(TEMPLATES_DIR)
@@ -91,12 +95,20 @@ def live_market_page(request: Request, day: str = "today", db: sqlite3.Connectio
     # Deliberately ignores `day` -- last_updated only reflects freshly-
     # ingested *today* data, so it's still the right cache key even when
     # viewing a past (unchanging) day.
+    started = time.perf_counter()
     last_updated = latest_fetch_ts(db) or ""
+    freshness_ms = (time.perf_counter() - started) * 1000
     etag = http_cache.etag_for(last_updated)
     cached = http_cache.not_modified(request, etag)
     if cached is not None:
         return cached
+    # One render reads the same series many times (see storage.series_memo()); read each once.
+    with series_memo():
+        return _render_live(request, day, db, etag, started, freshness_ms, last_updated)
 
+
+def _render_live(request: Request, day: str, db: sqlite3.Connection, etag: str, started: float,
+                 freshness_ms: float, last_updated: str) -> HTMLResponse:
     today = london_today()
     week_range = lmm.week_so_far(today)
     dates = list(_date_range(*week_range)) if week_range else []
@@ -281,8 +293,16 @@ def live_market_page(request: Request, day: str = "today", db: sqlite3.Connectio
         "pf_center_label": pf_center_label,
         "last_updated": last_updated,
     }
+    data_ms = (time.perf_counter() - started) * 1000 - freshness_ms
     response = templates.TemplateResponse(request, "live_market.html", context)
     http_cache.apply_cache_headers(response, etag)
+    total_ms = (time.perf_counter() - started) * 1000
+    # Visible in the browser's network panel (Timing tab), so a slow page can be pinned on the check, the data or the render.
+    response.headers["Server-Timing"] = (
+        f"fresh;dur={freshness_ms:.0f}, data;dur={data_ms:.0f}, render;dur={total_ms - freshness_ms - data_ms:.0f}"
+    )
+    if total_ms > SLOW_RENDER_SECONDS * 1000:
+        logger.warning("slow /live render: %.0f ms (freshness check %.0f, data %.0f)", total_ms, freshness_ms, data_ms)
     return response
 
 
