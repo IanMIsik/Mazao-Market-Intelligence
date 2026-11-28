@@ -114,7 +114,7 @@ def test_bess_page_today_card_shows_real_data_and_is_independent_of_window(tmp_p
         # 10 MW @ £5/MW/h over one 30-minute settlement period -> £25.00,
         # avg clearing price 10*5/10 = £5.00/MW/h, 1 participant.
         assert 'id="kpi-revenue">£25.00<' in r.text
-        assert 'id="kpi-avg-price">' in r.text and "£5.00/MW/h" in r.text
+        assert 'id="kpi-avg-price">' in r.text and "£5.00<small>/MW/h</small>" in r.text
         assert 'id="kpi-participants">1<' in r.text
         assert "Alpha Energy" in r.text  # rendered in the donut legend
 

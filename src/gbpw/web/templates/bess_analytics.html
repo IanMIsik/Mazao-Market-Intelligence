@@ -55,8 +55,8 @@ and see their own EAC and Balancing Mechanism activity in detail.</p>
     </div>
     <div class="kpi">
       <div class="k">Avg clearing price</div>
-      <div class="v num" id="kpi-avg-price">
-        {% if today_revenue.avg_clearing_price is not none %}£{{ today_revenue.avg_clearing_price|commas(2) }}/MW/h{% else %}&mdash;{% endif %}
+      <div class="v num nowrap" id="kpi-avg-price">
+        {% if today_revenue.avg_clearing_price is not none %}£{{ today_revenue.avg_clearing_price|commas(2) }}<small>/MW/h</small>{% else %}&mdash;{% endif %}
       </div>
     </div>
     <div class="kpi">
@@ -460,19 +460,19 @@ Cashflow only &mdash; accepted bid/offer volumes (MWh) need a separate ISPSTACK 
 
   function fmtMoney(v) { return '£' + Number(v).toLocaleString('en-GB', {maximumFractionDigits: 2}); }
   function fmtNum(v, d) { return Number(v).toLocaleString('en-GB', {minimumFractionDigits: d, maximumFractionDigits: d}); }
-  function fmtPrice(v) { return v === null ? '—' : fmtMoney(v) + '/MW/h'; }
+  function fmtPrice(v) { return v === null ? '—' : fmtMoney(v) + '<small>/MW/h</small>'; }
 
   function render() {
     if (selected) {
       kpiRevenue.textContent = fmtMoney(selected.dataset.revenue);
-      kpiAvgPrice.textContent = fmtPrice(selected.dataset.avgPrice === '' ? null : Number(selected.dataset.avgPrice));
+      kpiAvgPrice.innerHTML = fmtPrice(selected.dataset.avgPrice === '' ? null : Number(selected.dataset.avgPrice));
       kpiParticipants.textContent = '1';
       kpiAvgMw.innerHTML = fmtNum(selected.dataset.avgMw, 1) + ' <small>MW avg</small>';
       kpiMwh.innerHTML = fmtNum(selected.dataset.mwh, 0) + ' <small>MWh</small>';
       centerLabel.textContent = selected.dataset.participant;
     } else {
       kpiRevenue.textContent = fmtMoney(groupTotals.revenue);
-      kpiAvgPrice.textContent = fmtPrice(groupTotals.avgPrice);
+      kpiAvgPrice.innerHTML = fmtPrice(groupTotals.avgPrice);
       kpiParticipants.textContent = String(groupTotals.participants);
       kpiAvgMw.innerHTML = fmtNum(groupTotals.avgMw, 1) + ' <small>MW avg</small>';
       kpiMwh.innerHTML = fmtNum(groupTotals.mwh, 0) + ' <small>MWh</small>';

@@ -147,6 +147,7 @@ h1 { font-family:var(--serif); font-weight:400; color:var(--navy);
 .kpi .k { color:var(--muted); font-size:13px; }
 .kpi .v { font-size:27px; color:var(--navy); font-weight:600; letter-spacing:-.01em; margin:2px 0 1px;
   overflow-wrap:anywhere; }
+.kpi .v.nowrap { white-space:nowrap; overflow-wrap:normal; }
 .kpi .v small { font-size:14px; font-weight:500; color:var(--navy-mid); }
 .kpi .v2 { font-size:19px; color:var(--navy); font-weight:600; letter-spacing:-.01em; margin:3px 0 0; line-height:1.5;
   overflow-wrap:anywhere; }
