@@ -43,7 +43,7 @@ from ..ingest import (
 from ..metrics import IncompleteWeekError
 from ..settlement import london_today, most_recent_sunday, periods_in_date
 from ..storage import connect, get_report, prune_fetch_log, prune_superseded_runs
-from . import alerts, bess_cache, ppa_cache
+from . import alerts, bess_cache, ppa_cache, usage_report
 
 logger = logging.getLogger("gbpw.web.background_refresh")
 
@@ -342,4 +342,5 @@ def start_background_refresh(db_path: Path, interval_seconds: int = DEFAULT_INTE
     threading.Thread(target=_loop, name="bess-background-refresh", daemon=True).start()
     threading.Thread(target=_weekly_loop, name="weekly-report", daemon=True).start()
     alerts.start_watchdog(db_path, stop, refresh_health)
+    usage_report.start_digest(db_path, stop)
     return stop

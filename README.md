@@ -258,3 +258,24 @@ and sends a test email. The password is typed hidden and never printed or commit
 
 It cannot report the whole server or the app container being down (it would be down too): add an outside uptime
 monitor on the site URL for that.
+
+## Site usage (owner only)
+
+`web/usage.py` records, in the app's own SQLite database, how the site is used: page views (one per visitor per page
+per 30 minutes; bots, static files and API calls are skipped), time on each page (`static/usage.js` reports the seconds
+the tab was visible and active every 30 seconds), every sign-in and failed sign-in (with IP and browser), and the minutes
+in which a signed-in user used the Portfolio Risk tool (its sign-in check passes through this app). A "visitor" is a keyed
+hash of IP + browser + the day, so a day's visitors are counted but nobody is followed from one day to the next; page views
+do not store the IP. Records are deleted after 90 days.
+
+Two ways to see it, both private to you:
+
+* **`/admin/usage`** (a "Usage" link appears in the top bar for you only): visitors, views, time spent, pages, signed-in
+  users, recent sign-ins, failed attempts by address, who is on the site now. Only the accounts in `USAGE_VIEWER_EMAILS`
+  (or, if unset, `ADMIN_EMAILS`) can open it. Another admin made on the Users page gets a 403. Your own visits are left out unless you tick "include".
+* **A daily email** at about 07:30 London time with yesterday's numbers and the last 7 days, to `USAGE_REPORT_EMAIL_TO`,
+  through the same `SMTP_*` settings as the alert emails. It is sent even on a day with no visitors, so no email means something is broken.
+
+Settings go in `.env` (see `.env.example`): `USAGE_VIEWER_EMAILS`, `USAGE_REPORT_EMAIL_TO`, `USAGE_IGNORE_IPS` (your own address,
+so testing the site is not counted), `USAGE_TRACKING=0` to switch recording off, `USAGE_RETENTION_DAYS`. Because this collects
+visitor data, add it to your privacy notice (what is recorded, why, how long).

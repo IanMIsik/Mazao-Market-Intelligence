@@ -254,3 +254,65 @@ def leaderboard_bars_svg(leaderboard: list[dict]) -> str:
         parts.append(f'<text class="ax num" x="{x0+w+8:.1f}" y="{cy+4:.1f}" text-anchor="start">£{val:,.2f}/MW/day</text>')
     parts.append("</svg>")
     return "".join(parts)
+
+
+# ---- contracted volume through the day ------------------------------------------------
+
+OTHER_COLOR = "#9AA5B1"
+# 4-hour EFA blocks start at 23:00, 03:00, 07:00 ... UK time; on a normal 48-period day, 03:00 is period index 6.
+_EFA_BOUNDARIES = (6, 14, 22, 30, 38, 46)
+
+
+def period_start(index: int) -> str:
+    """Clock time at which settlement period `index` (0-based) starts, on a normal day: 0 -> 00:00, 1 -> 00:30."""
+    minutes = index * 30
+    return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+
+def daily_volume_stack_svg(n_periods: int, series: list[dict], aria_label: str) -> str:
+    """One stacked bar per settlement period of the day: the MW contracted in that period, split into the given series
+    ([{label, color, mw: [n_periods numbers]}], bottom of the stack first). A shared MW axis, a faint line at each EFA block
+    boundary on a normal 48-period day, and a tooltip per segment naming the series, its MW and the period's total."""
+    totals = [sum(s["mw"][i] for s in series) for i in range(n_periods)]
+    if not series or max(totals, default=0) <= 0:
+        return ""
+    axis_max, step = _nice_axis(max(totals))
+
+    x0, plot_w, top, plot_h = 58, 826, 18, 230
+    slot = plot_w / n_periods
+    bar_w = slot * 0.8
+    bottom = top + plot_h
+
+    def y(v: float) -> float:
+        return bottom - (v / axis_max) * plot_h
+
+    parts = [f'<svg viewBox="0 0 900 {bottom + 36}" role="img" aria-label="{escape(aria_label)}" preserveAspectRatio="xMidYMid meet">']
+    parts.append(f'<text class="ax unit sm" x="{x0 - 8}" y="{top - 6}" text-anchor="end">MW</text>')
+    for k in range(int(round(axis_max / step)) + 1):
+        t = step * k
+        parts.append(f'<line class="grid" x1="{x0}" x2="{x0 + plot_w}" y1="{y(t):.1f}" y2="{y(t):.1f}"/>')
+        parts.append(f'<text class="ax sm" x="{x0 - 8}" y="{y(t) + 4:.1f}" text-anchor="end">{t:,.0f}</text>')
+    if n_periods == 48:
+        for b in _EFA_BOUNDARIES[:-1]:
+            bx = x0 + b * slot
+            parts.append(f'<line class="daysep" x1="{bx:.1f}" x2="{bx:.1f}" y1="{top}" y2="{bottom}"/>')
+
+    for i in range(n_periods):
+        x = x0 + i * slot + (slot - bar_w) / 2
+        acc = 0.0
+        when = f"{period_start(i)}\u2013{period_start(i + 1) if i + 1 < 48 else '24:00'}"
+        for s in series:
+            v = s["mw"][i]
+            if v <= 0:
+                continue
+            h = v / axis_max * plot_h
+            parts.append(
+                f'<rect fill="{s["color"]}" x="{x:.1f}" y="{y(acc + v):.1f}" width="{bar_w:.1f}" height="{h:.1f}">'
+                f'<title>{when} (period {i + 1}): {escape(s["label"])} {v:,.1f} MW \u2014 total {totals[i]:,.1f} MW</title></rect>'
+            )
+            acc += v
+    for i in range(0, n_periods, 4):                  # a time label every two hours
+        parts.append(f'<text class="ax sm" x="{x0 + i * slot + slot / 2:.1f}" y="{bottom + 16}" text-anchor="middle">{period_start(i)}</text>')
+    parts.append(f'<line class="axline" x1="{x0}" x2="{x0 + plot_w}" y1="{bottom}" y2="{bottom}"/>')
+    parts.append("</svg>")
+    return "".join(parts)

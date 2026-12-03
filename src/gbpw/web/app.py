@@ -12,11 +12,13 @@ import os
 import sqlite3
 from pathlib import Path
 
-from fastapi import Depends, FastAPI
+import asyncio
+
+from fastapi import Depends, FastAPI, Request
 from fastapi.responses import RedirectResponse
 
 from ..storage import DEFAULT_DB_PATH, latest_report_week
-from . import auth, routes_admin, routes_bess, routes_forecasts, routes_gbpw, routes_live, routes_ppa, routes_ppa_pricing
+from . import auth, routes_admin, routes_bess, routes_forecasts, routes_gbpw, routes_live, routes_ppa, routes_ppa_pricing, routes_usage, usage
 from .assets import NoCacheStaticFiles
 from .background_refresh import start_background_refresh
 from .deps import get_db, make_get_db
@@ -52,6 +54,7 @@ def create_app(db_path: Path = DEFAULT_DB_PATH) -> FastAPI:
     app.mount("/static", NoCacheStaticFiles(directory=str(STATIC_DIR)), name="static")
     app.include_router(auth.router)
     app.include_router(routes_admin.router)
+    app.include_router(routes_usage.router)
     app.include_router(routes_gbpw.router)
     app.include_router(routes_bess.router)
     app.include_router(routes_live.router)
@@ -61,6 +64,22 @@ def create_app(db_path: Path = DEFAULT_DB_PATH) -> FastAPI:
     # BESS Analytics' own meta refresh (bess_analytics.html) only shows
     # fresh data if something is re-fetching it -- this is that something.
     app.state.background_refresh_stop = start_background_refresh(db_path)
+
+    @app.middleware("http")
+    async def _count_page_views(request: Request, call_next):
+        """Usage monitoring (usage.py): one row per visitor per page per half hour, written off the request path."""
+        response = await call_next(request)
+        try:
+            if (request.method == "GET" and response.status_code == 200 and usage.enabled() and usage.clean_path(request.url.path)
+                    and "text/html" in response.headers.get("content-type", "")):
+                ip, ua = routes_usage.request_facts(request)
+                path, referrer, host = request.url.path, request.headers.get("referer"), request.headers.get("host")
+                token = request.cookies.get(auth.COOKIE_NAME)
+                asyncio.get_running_loop().run_in_executor(None, lambda: usage.record_view(
+                    app.state.db_path, app.state.session_secret, ip=ip, ua=ua, path=path, referrer=referrer, host=host, token=token))
+        except Exception:  # noqa: BLE001 -- statistics must never break a page
+            logging.getLogger("gbpw.web.usage").exception("usage: page-view hook failed")
+        return response
 
     @app.get("/")
     def index(db: sqlite3.Connection = Depends(get_db)):

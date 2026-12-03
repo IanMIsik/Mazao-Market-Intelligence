@@ -4,6 +4,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+import pytest  # noqa: E402
+
 from gbpw import eac_metrics  # noqa: E402
 from gbpw.storage import EacRow, connect, upsert_eac_results  # noqa: E402
 
@@ -253,3 +255,39 @@ def test_procured_figures_follow_the_service_filter_and_the_day_length(tmp_path)
                                    delivery_end="2026-10-25T00:30:00", executed_quantity=50.0)])
     r = eac_metrics.daily_revenue_by_participant(conn, long_day)
     assert r["total_procured_mwh"] == 25.0 and r["total_avg_mw"] == 1.0
+
+
+def test_daily_volume_profile_gives_mw_per_period_by_participant_and_service(tmp_path):
+    conn = connect(tmp_path / "test.db")
+    day = date(2026, 9, 8)
+    upsert_eac_results(conn, [
+        # Alpha holds DCL 10 MW in periods 1-2 and Quick Reserve 4 MW in period 2; Beta holds DCH 30 MW in period 2.
+        _row(neso_id=1, participant="Alpha Energy", auction_unit="AUNIT01", auction_product="DCL", executed_quantity=10.0, sd=day, sp=1),
+        _row(neso_id=1, participant="Alpha Energy", auction_unit="AUNIT01", auction_product="DCL", executed_quantity=10.0, sd=day, sp=2),
+        _row(neso_id=2, participant="Alpha Energy", auction_unit="AUNIT01", service_type="Quick Reserve", auction_product="PQR",
+             executed_quantity=4.0, sd=day, sp=2),
+        _row(neso_id=3, participant="Beta Storage", auction_unit="AUNIT02", auction_product="DCH", executed_quantity=30.0, sd=day, sp=2),
+        _row(neso_id=4, participant="Delta Wind", auction_unit="AUNIT04", technology_type="Wind", executed_quantity=99.0, sd=day, sp=1),
+    ])
+    prof = eac_metrics.daily_volume_profile(conn, day)
+    assert prof["periods"] == 48 and prof["total_mw"][:3] == [10.0, 44.0, 0.0]          # the wind unit is not a battery
+    assert prof["peak_mw"] == 44.0 and prof["peak_period"] == 2 and prof["periods_with_volume"] == 2
+    assert prof["avg_mw"] == pytest.approx((10 + 44) * 0.5 / 24)
+    assert [p["participant"] for p in prof["by_participant"]] == ["Beta Storage", "Alpha Energy"]    # ordered by MWh held (15 vs 12)
+    people = {p["participant"]: p for p in prof["by_participant"]}
+    assert people["Alpha Energy"]["mw"][:3] == [10.0, 14.0, 0.0] and people["Alpha Energy"]["services"] == ["Dynamic Containment", "Quick Reserve"]
+    assert people["Alpha Energy"]["mwh"] == pytest.approx(12.0) and people["Alpha Energy"]["peak_mw"] == 14.0
+    services = {s["service"]: s for s in prof["by_service"]}
+    assert services["Dynamic Containment"]["mw"][:2] == [10.0, 40.0] and services["Dynamic Containment"]["participants"] == 2   # DCL + DCH
+    assert services["Quick Reserve"]["mw"][:2] == [0.0, 4.0]
+    only_qr = eac_metrics.daily_volume_profile(conn, day, service="qr")
+    assert only_qr["total_mw"][:2] == [0.0, 4.0] and [p["participant"] for p in only_qr["by_participant"]] == ["Alpha Energy"]
+
+
+def test_daily_volume_profile_empty_day_and_clock_change_length(tmp_path):
+    conn = connect(tmp_path / "test.db")
+    empty = eac_metrics.daily_volume_profile(conn, date(2026, 9, 8))
+    assert empty["total_mw"] == [0.0] * 48 and empty["peak_mw"] == 0 and empty["peak_period"] is None and empty["by_participant"] == []
+    long_day = date(2026, 10, 25)                                                       # the clocks go back: 50 periods
+    upsert_eac_results(conn, [_row(neso_id=50, sd=long_day, sp=50, executed_quantity=8.0)])
+    assert len(eac_metrics.daily_volume_profile(conn, long_day)["total_mw"]) == 50

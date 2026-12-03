@@ -191,6 +191,82 @@ def daily_revenue_by_participant(
     }
 
 
+def service_label(auction_product: str, service_type: str | None = None) -> str:
+    """The name a product is sold under: DCL and DCH are both "Dynamic Containment" (SERVICE_FILTERS); a product that is
+    not listed there falls back to its service_type, then to the product code."""
+    for label, products in SERVICE_FILTERS.values():
+        if auction_product in products:
+            return label
+    return service_type or auction_product
+
+
+def daily_volume_profile(
+    conn: sqlite3.Connection,
+    day: date,
+    technology_type: str | None = DEFAULT_TECHNOLOGY,
+    service: str | None = None,
+) -> dict:
+    """How much was contracted in each settlement period of one day, and by whom: the shape behind the totals that
+    daily_revenue_by_participant() reports. Every figure is MW held in that 30-minute period (the same executed_quantity
+    the revenue card sums), so a list of 48 numbers per participant and per service, plus the market total.
+
+    Services overlap in time (a battery can hold Dynamic Containment and Quick Reserve at once), so the market total
+    in a period is the sum of concurrent holdings, not the size of one product. `service` is a SERVICE_FILTERS key
+    (None / unknown = every service). Participants and services are ordered by MWh held, largest first."""
+    products = SERVICE_FILTERS[service][1] if service in SERVICE_FILTERS else None
+    where, params = _where_range(day, day, technology_type, products)
+    rows = conn.execute(
+        f"""
+        SELECT sp, participant, auction_product, service_type, SUM(executed_quantity)
+        FROM eac_results WHERE {where}
+        GROUP BY sp, participant, auction_product, service_type
+        """,
+        params,
+    ).fetchall()
+
+    n = max([periods_in_date(day)] + [r[0] for r in rows if r[0]])
+    day_hours = periods_in_date(day) * SETTLEMENT_HOURS
+    total = [0.0] * n
+    people: dict[str, dict] = {}
+    services: dict[str, dict] = {}
+    for sp, participant, product, service_type, qty in rows:
+        if not sp or not qty:
+            continue
+        i, label = sp - 1, service_label(product, service_type)
+        total[i] += qty
+        p = people.setdefault(participant, {"participant": participant, "mw": [0.0] * n, "services": set()})
+        p["mw"][i] += qty
+        p["services"].add(label)
+        s = services.setdefault(label, {"service": label, "mw": [0.0] * n, "participants": set()})
+        s["mw"][i] += qty
+        s["participants"].add(participant)
+
+    def finish(item: dict, extra: str) -> dict:
+        mw = item["mw"]
+        item["mwh"] = sum(mw) * SETTLEMENT_HOURS
+        item["avg_mw"] = item["mwh"] / day_hours
+        item["peak_mw"] = max(mw)
+        item[extra] = sorted(item[extra]) if extra == "services" else len(item[extra])
+        return item
+
+    by_participant = sorted((finish(p, "services") for p in people.values()), key=lambda r: (-r["mwh"], r["participant"]))
+    by_service = sorted((finish(s, "participants") for s in services.values()), key=lambda r: (-r["mwh"], r["service"]))
+    peak = max(total)
+    return {
+        "date": day.isoformat(),
+        "technology_type": technology_type,
+        "service": service if service in SERVICE_FILTERS else None,
+        "periods": n,
+        "total_mw": total,
+        "peak_mw": peak,
+        "peak_period": (total.index(peak) + 1) if peak > 0 else None,
+        "avg_mw": sum(total) * SETTLEMENT_HOURS / day_hours,
+        "periods_with_volume": sum(1 for v in total if v > 0),
+        "by_participant": by_participant,
+        "by_service": by_service,
+    }
+
+
 def distribution(
     conn: sqlite3.Connection,
     start: date,

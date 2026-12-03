@@ -61,8 +61,10 @@ _STARTED = datetime.now(timezone.utc)
 
 # ---- email -----------------------------------------------------------------
 
-def _smtp_settings() -> dict | None:
-    to = [a.strip() for a in os.environ.get("ALERT_EMAIL_TO", "").split(",") if a.strip()]
+def _smtp_settings(to_var: str = "ALERT_EMAIL_TO") -> dict | None:
+    """`to_var` names the setting holding the recipients (the usage digest has its own, USAGE_REPORT_EMAIL_TO);
+    the SMTP server and login are shared."""
+    to = [a.strip() for a in os.environ.get(to_var, "").split(",") if a.strip()]
     host = os.environ.get("SMTP_HOST", "").strip()
     if not to or not host:
         return None
@@ -77,9 +79,9 @@ def _smtp_settings() -> dict | None:
     }
 
 
-def send_email(subject: str, body: str) -> bool:
+def send_email(subject: str, body: str, to_var: str = "ALERT_EMAIL_TO") -> bool:
     """True if handed to the SMTP server. Never raises: an alert must not crash the watchdog."""
-    cfg = _smtp_settings()
+    cfg = _smtp_settings(to_var)
     if cfg is None:
         return False
     msg = EmailMessage()

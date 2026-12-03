@@ -67,6 +67,45 @@ def normalise_service(service: str) -> str:
     return service if service in eac_metrics.SERVICE_FILTERS else ""
 
 
+def _volume_card(profile: dict, legend: list[dict]) -> dict:
+    """The "contracted volume through the day" card: the same participants as the revenue donut, with the same colours
+    (its legend's top 8), everyone else together as one grey "Other participants" series; and the same day by service."""
+    n = profile["periods"]
+    named = {e["participant"]: e["color"] for e in legend}
+    by_name = {p["participant"]: p for p in profile["by_participant"]}
+
+    def row(label, color, item, detail, title=""):
+        return {"label": label, "color": color, "mw": item["mw"], "avg_mw": item["avg_mw"], "peak_mw": item["peak_mw"],
+                "mwh": item["mwh"], "detail": detail, "title": title}
+
+    def services_of(p):  # up to two names in full; more become a count, with the whole list on hover
+        names = p["services"]
+        return (", ".join(names) if len(names) <= 2 else f"{len(names)} services"), ", ".join(names)
+
+    people = [row(name, color, by_name[name], *services_of(by_name[name])) for name, color in named.items() if name in by_name]
+    rest = [p for p in profile["by_participant"] if p["participant"] not in named]
+    if rest:
+        mw = [sum(p["mw"][i] for p in rest) for i in range(n)]
+        mwh = sum(p["mwh"] for p in rest)
+        other = {"mw": mw, "mwh": mwh, "avg_mw": sum(p["avg_mw"] for p in rest), "peak_mw": max(mw)}
+        people.append(row(f"Other participants ({len(rest)})", charts_bess.OTHER_COLOR, other, ""))
+    colors = charts_bess.donut_colors(len(profile["by_service"]))
+    services = [row(s["service"], c, s, f"{s['participants']} participant{'' if s['participants'] == 1 else 's'}")
+                for s, c in zip(profile["by_service"], colors)]
+    peak = profile["peak_period"]
+    return {
+        "peak_mw": profile["peak_mw"],
+        "peak_time": charts_bess.period_start(peak - 1) if peak else "",
+        "avg_mw": profile["avg_mw"],
+        "periods_with_volume": profile["periods_with_volume"],
+        "periods": n,
+        "people": people,
+        "services": services,
+        "people_svg": charts_bess.daily_volume_stack_svg(n, people, "MW contracted in each settlement period of the day, by participant"),
+        "services_svg": charts_bess.daily_volume_stack_svg(n, services, "MW contracted in each settlement period of the day, by service"),
+    }
+
+
 def build_page_data(db: sqlite3.Connection, window: int, auction_day: str, service: str = "") -> dict:
     """Everything bess_analytics.html needs except `request` / `active_nav`. This is the expensive part."""
     auction_day = normalise_auction_day(auction_day)
@@ -110,6 +149,9 @@ def build_page_data(db: sqlite3.Connection, window: int, auction_day: str, servi
         for r, c in zip(positive_participants[:8], donut_colors[:8])
     ]
 
+    volume = _volume_card(eac_metrics.daily_volume_profile(db, selected_day, service=service or None), today_revenue_legend) \
+        if today_revenue["by_participant"] else None
+
     return {
         "window": window,
         "start": start,
@@ -128,6 +170,7 @@ def build_page_data(db: sqlite3.Connection, window: int, auction_day: str, servi
         "today_revenue": today_revenue,
         "today_revenue_svg": charts_bess.daily_revenue_donut_svg(positive_participants),
         "today_revenue_legend": today_revenue_legend,
+        "volume": volume,
         "non_positive_participants": non_positive_participants,
         "non_positive_total_gbp": sum(r["revenue_gbp"] for r in non_positive_participants),
         "service_types": [r["service_type"] for r in summary["by_service_type"]],

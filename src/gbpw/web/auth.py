@@ -38,6 +38,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from .assets import make_templates
 from ..storage import connect
+from . import usage
 from .deps import get_db
 
 COOKIE_NAME = "mazao_session"
@@ -296,11 +297,12 @@ def session_context(request: Request) -> dict:
     token = request.cookies.get(COOKIE_NAME)
     state = getattr(request.app, "state", None)
     if not token or state is None or not hasattr(state, "db_path"):
-        return {"auth_user": None, "auth_is_admin": False}
+        return {"auth_user": None, "auth_is_admin": False, "auth_usage": False}
     conn = connect(state.db_path)
     try:
         email = user_from_token(conn, state.session_secret, token)
-        return {"auth_user": email, "auth_is_admin": bool(email and is_admin(conn, email))}
+        admin = bool(email and is_admin(conn, email))
+        return {"auth_user": email, "auth_is_admin": admin, "auth_usage": usage.can_view(email, admin)}
     finally:
         conn.close()
 
@@ -321,6 +323,7 @@ def auth_check(request: Request, conn: sqlite3.Connection = Depends(get_db)) -> 
     email = _current_user(request, conn)
     if email is None:
         return Response(status_code=401)
+    usage.record_risk_hit(conn, email)   # every request under /risk passes through here: one row per user per minute
     return Response(status_code=204, headers={"X-Auth-User": email})
 
 
@@ -340,7 +343,10 @@ async def login_submit(request: Request, conn: sqlite3.Connection = Depends(get_
     target = safe_next(form.get("next", [""])[0])
 
     addr, now = client_address(request), time.time()
+    seen = {"ip": usage.real_ip(request.client.host if request.client else None, request.headers.get("x-real-ip")),
+            "ua": request.headers.get("user-agent", "")}
     if len(_recent_failures(addr, now)) >= MAX_FAILURES:
+        usage.record_login(conn, email=email, ok=False, reason="rate limited", **seen)
         return _page(request, 429, next=target, email=email,
                      error="Too many failed attempts. Please wait 15 minutes and try again.")
 
@@ -349,9 +355,11 @@ async def login_submit(request: Request, conn: sqlite3.Connection = Depends(get_
     ok = verify_password(password, row[0] if row else _DUMMY_HASH)
     if not row or not ok:
         _failures.setdefault(addr, []).append(now)
+        usage.record_login(conn, email=email, ok=False, reason="wrong password" if row else "unknown account", **seen)
         return _page(request, 401, next=target, email=email, error="Incorrect email or password.")
 
     _failures.pop(addr, None)
+    usage.record_login(conn, email=email, ok=True, **seen)
     response = RedirectResponse(target, status_code=303)
     secure = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
     response.set_cookie(

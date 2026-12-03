@@ -586,3 +586,19 @@ body.live .appnav .who { color:var(--lm-dim); }
 .auth-back a { color:var(--navy-mid); text-decoration:none; font-weight:600; }
 .auth-back a:hover { text-decoration:underline; }
 @media (max-width:720px) { .auth-page .appnav nav { display:none; } }
+
+/* Usage page (/admin/usage) */
+.usage-range { display: flex; gap: 6px; margin: 14px 0; flex-wrap: wrap; }
+.usage-range a { padding: 5px 12px; border: 1px solid var(--rule, #d5dbe5); border-radius: 999px; text-decoration: none; color: inherit; font-size: 13px; }
+.usage-range a.on { background: #10294A; border-color: #10294A; color: #fff; }
+.usage-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 0 0 16px; }
+.usage-kpis > div { border: 1px solid var(--rule, #d5dbe5); border-radius: 8px; padding: 10px 12px; }
+.usage-kpis .v { font-size: 22px; font-weight: 700; white-space: nowrap; }
+.usage-kpis .v.neg, .usage-fail { color: #B04A39; }
+.usage-kpis .l { font-size: 12px; color: #5b6b82; margin-top: 2px; }
+.usage-online { margin: 0; padding-left: 18px; }
+
+/* BESS: contracted volume through the day */
+.volume-chart svg { display:block; width:100%; height:auto; }
+.volume-legend { display:flex; flex-wrap:wrap; gap:6px 22px; font-size:12.5px; margin-top:10px; }
+.volume-legend .legend-item { white-space:normal; flex-wrap:wrap; }

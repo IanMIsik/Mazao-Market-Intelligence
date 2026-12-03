@@ -698,3 +698,30 @@ def test_bess_page_shows_capacity_and_energy_procured_for_total_and_each_slice(t
     assert 'id="kpi-avg-mw">1.5 <small>MW avg</small>' in r.text  # 36 MWh / 24 h
     assert 'data-mwh="24.00"' in r.text and 'data-avg-mw="1.00"' in r.text  # Alpha's slice
     assert "1.0 MW &middot; 24 MWh" in r.text                      # and its legend line
+
+
+def test_bess_page_shows_the_contracted_volume_through_the_day(tmp_path):
+    today = date.today()
+    stamp = lambda hh, mm: f"{today.isoformat()}T{hh:02d}:{mm:02d}:00"  # noqa: E731
+    conn = connect(tmp_path / "test.db")
+    upsert_eac_results(conn, [
+        _eac_row(neso_id=1, auction_unit="AUNIT01", participant="Alpha Energy", executed_quantity=40.0, sd=today, sp=1,
+                 delivery_start=stamp(0, 0), delivery_end=stamp(0, 30)),
+        _eac_row(neso_id=1, auction_unit="AUNIT01", participant="Alpha Energy", executed_quantity=40.0, sd=today, sp=2,
+                 delivery_start=stamp(0, 30), delivery_end=stamp(1, 0)),
+        _eac_row(neso_id=2, auction_unit="AUNIT02", participant="Beta Storage", service_type="Quick Reserve", auction_product="PQR",
+                 executed_quantity=25.0, sd=today, sp=2, delivery_start=stamp(0, 30), delivery_end=stamp(1, 0)),
+    ])
+    conn.close()
+    client = _client(tmp_path / "test.db")
+    html = client.get("/bess").text
+    assert 'id="volume-card"' in html and "contracted volume through the day" in html
+    assert 'aria-label="MW contracted in each settlement period of the day, by participant"' in html
+    assert "00:30" in html and "Alpha Energy 40.0 MW" in html and "total 65.0 MW" in html        # period 2: Alpha 40 + Beta 25
+    assert "65.0 <small>MW</small>" in html and "at 00:30" in html                                # the peak and when
+    assert 'data-view="services"' in html and "Quick Reserve 25.0 MW" in html and "Dynamic Containment 40.0 MW" in html
+    # the service filter narrows it, like the donut
+    filtered = client.get("/bess?service=qr").text
+    assert "Quick Reserve 25.0 MW" in filtered and "Dynamic Containment 40.0 MW" not in filtered
+    # nothing contracted -> no card
+    assert 'id="volume-card"' not in _client(tmp_path / "empty.db").get("/bess").text

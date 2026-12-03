@@ -114,6 +114,55 @@ and see their own EAC and Balancing Mechanism activity in detail.</p>
   {% endif %}
 </div>
 
+{% if volume %}
+<div class="today-card" id="volume-card">
+  <div class="today-card-head">
+    <h2>{{ 'Tomorrow' if auction_day == 'tomorrow' else "Today" }}'s {{ service_label ~ ' ' if service_label }}contracted volume through the day &mdash; {{ selected_day.strftime('%a %d %b %Y') }}</h2>
+    <div class="day-toggle" id="volume-toggle" role="group" aria-label="Split the volume by">
+      <a href="#volume-card" data-view="people" class="on">By participant</a>
+      <a href="#volume-card" data-view="services">By service</a>
+    </div>
+    <span class="section-note">MW contracted in each half-hour settlement period, so you can see when capacity is held and by whom,
+    not just the day's totals. Same participants and colours as the revenue chart above; hover a segment for its figure.</span>
+  </div>
+  <div class="kpis">
+    <div class="kpi"><div class="k">Peak contracted</div><div class="v num">{{ volume.peak_mw|commas(1) }} <small>MW</small></div><div class="ref num">at {{ volume.peak_time }}</div></div>
+    <div class="kpi"><div class="k">Average contracted</div><div class="v num">{{ volume.avg_mw|commas(1) }} <small>MW</small></div><div class="ref num">over the whole day</div></div>
+    <div class="kpi"><div class="k">Periods with volume</div><div class="v num">{{ volume.periods_with_volume }} <small>of {{ volume.periods }}</small></div></div>
+  </div>
+  {% for view, svg, rows in (('people', volume.people_svg, volume.people), ('services', volume.services_svg, volume.services)) %}
+  <div class="volume-view" data-view="{{ view }}" {% if view != 'people' %}hidden{% endif %}>
+    <div class="volume-chart">{{ svg | safe }}</div>
+    <div class="volume-legend">
+      {% for r in rows %}
+      <div class="legend-item"><span class="swatch" style="background:{{ r.color }};"></span>{{ r.label }}<span class="legend-mwh">{{ r.avg_mw|commas(1) }} MW avg &middot; {{ r.peak_mw|commas(1) }} MW peak &middot; {{ r.mwh|commas(0) }} MWh</span>{% if r.detail %}<span class="legend-mwh" title="{{ r.title }}">{{ r.detail }}</span>{% endif %}</div>
+      {% endfor %}
+    </div>
+  </div>
+  {% endfor %}
+  <details>
+    <summary>How to read this</summary>
+    <p class="section-note">Each bar is one 30-minute settlement period; its height is the total MW contracted in that period,
+    split by participant or by service. Services overlap in time (a battery can hold Dynamic Containment and Quick Reserve at the
+    same moment), so a bar adds up concurrent holdings. Faint vertical lines mark the 4-hour EFA block boundaries (03:00, 07:00 &hellip;).
+    Participants outside the top eight by revenue are grouped as &ldquo;Other participants&rdquo;. Scoped to Batteries, like the rest of this page.</p>
+  </details>
+</div>
+<script>
+(function () {
+  var card = document.getElementById('volume-card');
+  if (!card) return;
+  card.querySelectorAll('#volume-toggle a').forEach(function (a) {
+    a.addEventListener('click', function (e) {
+      e.preventDefault();
+      card.querySelectorAll('#volume-toggle a').forEach(function (b) { b.classList.toggle('on', b === a); });
+      card.querySelectorAll('.volume-view').forEach(function (v) { v.hidden = v.dataset.view !== a.dataset.view; });
+    });
+  });
+})();
+</script>
+{% endif %}
+
 <div class="filters">
   <div class="row">
     <div class="flabel">Participant</div>

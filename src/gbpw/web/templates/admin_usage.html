@@ -1,0 +1,117 @@
+{% extends "base.html" %}
+{% block title %}Usage | Mazao Consulting{% endblock %}
+
+{% block content %}
+{% set t = data.totals %}
+
+<header>
+  <div class="brand2">Site usage</div>
+  <div class="stamp num">Private to {{ me }}</div>
+</header>
+
+<h1>Who is using the site.</h1>
+<p class="byline">Visitors, pages, time spent and sign-ins, {{ data.start }} to {{ data.end }} (London days).
+  {% if not admins %}Visits by admin accounts are left out. <a href="?days={{ days }}&amp;admins=1">Include them</a>.{% else %}Admin accounts' own visits are included. <a href="?days={{ days }}">Leave them out</a>.{% endif %}</p>
+
+{% if not tracking %}<div class="form-error" role="alert">Recording is switched off (USAGE_TRACKING=0), so nothing new is being counted.</div>{% endif %}
+
+<p class="usage-range">
+  {% for d, label in ranges.items() %}<a class="{{ 'on' if d == days else '' }}" href="?days={{ d }}{{ '&amp;admins=1' if admins else '' }}">{{ label }}</a>{% endfor %}
+</p>
+
+<div class="usage-kpis">
+  <div><div class="v num">{{ t.visitor_days }}</div><div class="l">Visitors (unique per day)</div></div>
+  <div><div class="v num">{{ t.views }}</div><div class="l">Page views</div></div>
+  <div><div class="v num">{{ fmt(t.avg_time_s) }}</div><div class="l">Average time per visitor-day</div></div>
+  <div><div class="v num">{{ fmt(t.time_s) }}</div><div class="l">Total time on site</div></div>
+  <div><div class="v num">{{ t.logins_ok }}</div><div class="l">Sign-ins</div></div>
+  <div><div class="v num {{ 'neg' if t.logins_failed else '' }}">{{ t.logins_failed }}</div><div class="l">Failed sign-ins</div></div>
+  <div><div class="v num">{{ (t.mobile_share * 100)|round|int }}%</div><div class="l">Views on a phone</div></div>
+</div>
+
+<div class="today-card">
+  <div class="today-card-head"><h2>On the site now ({{ data.online|length }})</h2></div>
+  {% if data.online %}
+  <ul class="usage-online">
+    {% for o in data.online %}<li>{{ o.email or 'Visitor' }} <span class="section-note">on {{ o.path }}</span></li>{% endfor %}
+  </ul>
+  {% else %}<p class="section-note">Nobody in the last two minutes.</p>{% endif %}
+</div>
+
+<div class="today-card">
+  <div class="today-card-head"><h2>By day</h2></div>
+  <div class="table-scroll">
+  <table class="admin-table">
+    <thead><tr><th>Day</th><th>Visitors</th><th>Page views</th><th>Time on site</th><th>Sign-ins</th><th>Failed</th></tr></thead>
+    <tbody>
+    {% for r in data.days|reverse %}
+      <tr><td class="num">{{ r.day }}</td><td class="num">{{ r.visitors }}</td><td class="num">{{ r.views }}</td><td class="num">{{ fmt(r.time_s) }}</td><td class="num">{{ r.logins_ok }}</td><td class="num">{{ r.logins_failed or '' }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</div>
+
+<div class="today-card">
+  <div class="today-card-head"><h2>Pages</h2></div>
+  {% if data.pages %}
+  <div class="table-scroll">
+  <table class="admin-table">
+    <thead><tr><th>Page</th><th>Views</th><th>Visitors</th><th>Time spent</th><th>Per view</th></tr></thead>
+    <tbody>
+    {% for p in data.pages %}
+      <tr><td>{{ p.path }}</td><td class="num">{{ p.views }}</td><td class="num">{{ p.visitors }}</td><td class="num">{{ fmt(p.time_s) }}</td><td class="num">{{ fmt(p.time_s / p.views) if p.views else '' }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}<p class="section-note">No page views recorded in this period.</p>{% endif %}
+</div>
+
+<div class="today-card">
+  <div class="today-card-head"><h2>Signed-in users ({{ data.users|length }})</h2></div>
+  {% if data.users %}
+  <div class="table-scroll">
+  <table class="admin-table">
+    <thead><tr><th>User</th><th>Sign-ins</th><th>Last sign-in (UTC)</th><th>Page views</th><th>Time on the market pages</th><th>Time in the Risk tool</th><th>Last seen (UTC)</th></tr></thead>
+    <tbody>
+    {% for u in data.users %}
+      <tr><td>{{ u.email }}</td><td class="num">{{ u.logins }}</td><td class="num">{{ (u.last_login or '')[:16]|replace('T', ' ') }}</td><td class="num">{{ u.views }}</td><td class="num">{{ fmt(u.time_s) }}</td><td class="num">{{ ('about ' ~ u.risk_minutes ~ ' min') if u.risk_minutes else '' }}</td><td class="num">{{ (u.last_seen or '')[:16]|replace('T', ' ') }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  <p class="section-note">The Risk tool runs separately, so its time is estimated from the minutes in which that user made a request.</p>
+  {% else %}<p class="section-note">Nobody signed in during this period.</p>{% endif %}
+</div>
+
+<div class="today-card">
+  <div class="today-card-head"><h2>Recent sign-ins</h2></div>
+  {% if data.logins %}
+  <div class="table-scroll">
+  <table class="admin-table">
+    <thead><tr><th>Time (UTC)</th><th>Account</th><th>Result</th><th>IP address</th><th>Browser</th></tr></thead>
+    <tbody>
+    {% for x in data.logins %}
+      <tr><td class="num">{{ x.ts[:16]|replace('T', ' ') }}</td><td>{{ x.email or '(blank)' }}</td><td>{% if x.ok %}Signed in{% else %}<span class="usage-fail">Failed</span> <span class="section-note">{{ x.reason }}</span>{% endif %}</td><td class="num">{{ x.ip }}</td><td>{{ browser(x.ua) }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}<p class="section-note">No sign-in attempts in this period.</p>{% endif %}
+  {% if data.failed_by_ip %}
+  <p class="section-note">Failed attempts by address:
+    {% for f in data.failed_by_ip %}{{ f.ip }} ({{ f.count }}{% if f.emails %}: {{ f.emails }}{% endif %}){{ '; ' if not loop.last }}{% endfor %}</p>
+  {% endif %}
+</div>
+
+{% if data.referrers %}
+<div class="today-card">
+  <div class="today-card-head"><h2>Where visitors came from</h2></div>
+  <p class="section-note">{% for r in data.referrers %}{{ r.host }} ({{ r.views }}){{ ', ' if not loop.last }}{% endfor %}</p>
+</div>
+{% endif %}
+
+<p class="section-note">How this works: a page view is counted once per visitor per page per half hour. A "visitor" is a daily keyed hash of address and browser: it counts a day's visitors but cannot follow anyone from one day to the next. Time on site is what the browser reports while the tab is open and visible. Bots are skipped. Records are deleted after 90 days.
+  {% if digest_to %}A daily summary is emailed to {{ digest_to|join(', ') }} after 07:30 London time.{% else %}No daily email is set up (USAGE_REPORT_EMAIL_TO).{% endif %}</p>
+{% endblock %}

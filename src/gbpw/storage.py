@@ -278,6 +278,56 @@ CREATE TABLE IF NOT EXISTS sessions (
     last_seen  REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_email ON sessions(email);
+
+-- Site usage (web/usage.py), for the owner's /admin/usage page and daily email. `day` is the London date.
+-- `visitor` is a keyed hash of IP + browser + day (a different value each day, so it counts a day's
+-- visitors but cannot follow anyone across days); `email` is set only when the visitor was signed in.
+CREATE TABLE IF NOT EXISTS usage_views (
+    id       INTEGER PRIMARY KEY,
+    ts       TEXT NOT NULL,
+    day      TEXT NOT NULL,
+    visitor  TEXT NOT NULL,
+    email    TEXT,
+    path     TEXT NOT NULL,
+    ref      TEXT,
+    device   TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_usage_views_day ON usage_views(day);
+-- Time on a page: the browser reports seconds the tab was visible / the visitor was active every 30 s.
+CREATE TABLE IF NOT EXISTS usage_pings (
+    id         INTEGER PRIMARY KEY,
+    ts         TEXT NOT NULL,
+    day        TEXT NOT NULL,
+    visitor    TEXT NOT NULL,
+    email      TEXT,
+    path       TEXT NOT NULL,
+    visible_s  INTEGER NOT NULL,
+    active_s   INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_usage_pings_day ON usage_pings(day);
+CREATE TABLE IF NOT EXISTS usage_logins (
+    id      INTEGER PRIMARY KEY,
+    ts      TEXT NOT NULL,
+    day     TEXT NOT NULL,
+    email   TEXT,
+    ip      TEXT,
+    ok      INTEGER NOT NULL,
+    reason  TEXT,
+    ua      TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_usage_logins_day ON usage_logins(day);
+-- The Portfolio Risk tool (/risk) is served by another container; its sign-in check passes through this
+-- app on every request, so the minutes in which a signed-in user made one are a measure of time spent there.
+CREATE TABLE IF NOT EXISTS usage_risk_minutes (
+    email   TEXT NOT NULL,
+    minute  TEXT NOT NULL,
+    day     TEXT NOT NULL,
+    PRIMARY KEY (email, minute)
+);
+CREATE TABLE IF NOT EXISTS usage_meta (
+    key    TEXT PRIMARY KEY,
+    value  TEXT
+);
 """
 
 

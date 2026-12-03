@@ -126,6 +126,7 @@ def _week_nav_bar(weeks: list[dict], current: date, user: str | None = None) -> 
         </select>
       </div>"""
     return f"""{_WEB_NAV_CSS}
+<script src="/static/usage.js" defer></script>
 <div class="webnav-appnav">
   <div class="webnav-wrap">
     <div class="webnav-brand">Mazao Consulting <span>/ Energy Data Analytics</span></div>

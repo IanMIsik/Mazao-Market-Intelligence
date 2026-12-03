@@ -35,6 +35,13 @@ services:
       - SMTP_USER=${SMTP_USER:-}
       - SMTP_PASSWORD=${SMTP_PASSWORD:-}
       - SMTP_FROM=${SMTP_FROM:-}
+      # Site usage monitoring (web/usage.py): the owner-only /admin/usage page and a daily email.
+      - USAGE_TRACKING=${USAGE_TRACKING:-1}
+      - USAGE_VIEWER_EMAILS=${USAGE_VIEWER_EMAILS:-}
+      - USAGE_REPORT_EMAIL_TO=${USAGE_REPORT_EMAIL_TO:-}
+      - USAGE_IGNORE_IPS=${USAGE_IGNORE_IPS:-}
+      - USAGE_RETENTION_DAYS=${USAGE_RETENTION_DAYS:-90}
+      - PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-}
     restart: unless-stopped
 
   # Portfolio Risk KPI, served at /risk/ behind the sign-in page (see deploy/enable-risk.sh and
